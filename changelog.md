@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `install-matchbox`, the quick installer: `install-matchbox [version] [--system] [--user] [--force] [--keep-existing] [--without-runtime] [--uninstall] [--check-update] [--yes] [--verbose]` installs MatchBox, MVM and mx-module for your user or system wide (`/usr/local/mvm` with commands in `/usr/local/bin`, `C:\MatchBox` and the Machine PATH on Windows). It checks its requirements and can install a missing `curl`, offers a user or system choice and a version choice on a terminal, and is saved next to MVM as `install-matchbox`. The Windows installer (`install.ps1`) has the same options.
+- `mx-module`, a native module manager for MatchBox modules from ForgeBox: `install`, `remove`, `list`, `outdated` and `update`, `--local` project installs, nested dependencies, and launchers for the `box.json` `boxlang.executable` and `boxlang.executables` entries. Releases publish it for every platform next to MVM, and `mvm update` and `mvm doctor` handle it.
 - Completions for Bash, Zsh, and Fish covering commands, release channels, installed versions, flags, and shell names. They are installed by shell initialization, repaired by `mvm doctor --fix`, and available directly via `mvm completion <bash|zsh|fish>`.
 - MatchBox `snapshot` channel: `mvm install snapshot` and `mvm use snapshot` track the rolling development build by build ID and revision, refresh only when the published build changes, and honor `--force`. Version listings and `mvm current` show the recorded build identity.
 - SHA-256 verification of release downloads using `version.json` metadata plus a matching checksum (`sha256sum`, `shasum`, or PowerShell `Get-FileHash`). Releases without metadata cannot be newly installed, and a failed check leaves the active version untouched.
@@ -21,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The installer installs the MatchBox runtime by default (`--without-runtime` keeps the old tools-only behavior) and the main script is now `install-matchbox`. The help of `mvm` is reorganized with colored sections.
 - CI now runs the integration suite across Linux, macOS, and Windows (x64 and arm64) before building native executables.
 - Interactive MatchBox downloads use range requests and display a progress bar; non-terminal downloads keep the previous behavior.
 

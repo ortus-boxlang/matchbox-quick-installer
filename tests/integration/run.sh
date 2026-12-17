@@ -33,6 +33,7 @@ fi
 export MATCHBOX_BIN
 MVM_BINARY="$ROOT/build/mvm$MVM_EXE"
 MVM_OUTPUT="build/mvm$MVM_EXE" ./build.sh
+PROGRAM=mx-module MVM_OUTPUT="build/mx-module$MVM_EXE" ./build.sh
 
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [[ -z "$PYTHON_BIN" ]]; then
@@ -43,6 +44,7 @@ if [[ -z "$PYTHON_BIN" ]]; then
     exit 1
 fi
 "$PYTHON_BIN" tests/integration/test_release_install.py
+MX_MODULE_BIN="$ROOT/build/mx-module$MVM_EXE" "$PYTHON_BIN" tests/mx-module/test_mx_module.py
 
 rm -rf "$REPORT_DIR"
 if [[ -f "$ROOT/testbox/run" ]]; then
