@@ -397,7 +397,7 @@ function installModule( input, modulesDir, local, visited=[], nested=false ) {
     say( "📍 Destination: " & destination );
     if ( !directoryExists( modulesDir ) ) directoryCreate( modulesDir, true );
 
-    var archive = createTempFile( "mx-" & spec.name, ".zip" );
+    var archive = getTempDirectory() & "/mx-" & spec.name & "-" & createUUID() & ".zip";
     try {
         step( "⬇️  Downloading..." );
         var downloaded = http({ url: resolved.url, path: archive, timeout: 180 }).get();

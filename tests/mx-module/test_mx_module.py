@@ -48,6 +48,7 @@ class MxModuleTests(unittest.TestCase):
     def test_install_nested_dependency_and_launchers(self):
         result = self.mx("install", "tool-app@1.0.0")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(list(self.work.iterdir()), [], "the install left files in the working folder")
         modules = self.home / "modules"
         self.assertTrue((modules / "tool-app" / "ModuleConfig.bx").is_file())
         self.assertTrue((modules / "tool-app" / "modules" / "helper-lib" / "box.json").is_file())
