@@ -161,7 +161,7 @@ class extends="testbox.system.BaseSpec" {
                 );
                 fileWrite( curlScript,
                     "##!/bin/sh" & newline &
-                    "echo $2 > $MVM_CURL_LOG" & newline &
+                    "echo $@ >> $MVM_CURL_LOG" & newline &
                     "while [ $## -gt 0 ]; do" & newline &
                     "  if [ $1 = -o ]; then shift; output=$1; fi" & newline &
                     "  shift" & newline &
@@ -176,7 +176,7 @@ class extends="testbox.system.BaseSpec" {
                 var chmodUname = systemExecute( name="chmod", arguments=[ "+x", unameScript ], timeout=10 );
                 var installOptions = {
                     name: "bash",
-                    arguments: [ "install/install.sh" ],
+                    arguments: [ "install/install.sh", "--user", "--without-runtime" ],
                     timeout: 30,
                     environment: {
                         HOME: userHome,
@@ -199,7 +199,7 @@ class extends="testbox.system.BaseSpec" {
                 directoryCreate( macUserHome );
                 var macInstallOptions = {
                     name: "bash",
-                    arguments: [ "install/install.sh" ],
+                    arguments: [ "install/install.sh", "--user", "--without-runtime" ],
                     timeout: 30,
                     environment: {
                         HOME: macUserHome,

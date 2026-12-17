@@ -6,8 +6,9 @@ This repository builds **MVM**, the MatchBox Version Manager, and the cross-plat
 
 The installers bootstrap MVM from GitHub release artifacts:
 
-- `install/install.sh` — Linux/macOS curl-to-bash installer (Bash, Zsh, Fish, PowerShell shell init).
-- `install/install.ps1` — Windows PowerShell installer.
+- `install/install.sh` — Linux/macOS curl-to-bash installer, also installed as `install-matchbox`: user or `--system` installs, a version argument, requirements check, `--uninstall` and `--check-update` (Bash, Zsh, Fish, PowerShell shell init).
+- `install/install.ps1` — Windows PowerShell installer with the same options as `install.sh`.
+- `src/mx-module.bxs` — the native module manager (ForgeBox install/remove/list/outdated/update, launchers from `box.json`). Built by `PROGRAM=mx-module ./build.sh`.
 - `src/mvm.bxs` — all MVM CLI behavior: install/use/list/remove, remote listing, snapshot refresh, `.mvmrc` pinning, self-update, doctor, TUI, shell init/completions, checksum verification, update checks.
 - `build.sh` — injects build metadata and compiles `src/mvm.bxs` to `build/mvm` (or `build/mvm.exe`).
 - `tests/` — shell, PowerShell, TestBox, Python release-install, and Docker distro smoke suites.

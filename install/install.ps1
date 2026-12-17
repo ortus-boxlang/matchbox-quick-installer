@@ -1,30 +1,77 @@
 ﻿$ErrorActionPreference = "Stop"
+$installerVersion = "2.1.0"
 $repository = "ortus-boxlang/matchbox-quick-installer"
+$runtimeRepository = "ortus-boxlang/matchbox"
 $productUrl = "https://matchbox.boxlang.io/"
-$mvmHome = if ($env:MVM_HOME) { $env:MVM_HOME } else { Join-Path $HOME ".mvm" }
-$matchboxHome = if ($env:MATCHBOX_HOME) { $env:MATCHBOX_HOME } else { Join-Path $HOME ".matchbox" }
+$scriptUrl = "https://raw.githubusercontent.com/$repository/main/install/install.ps1"
 
+$targetVersion = "latest"
+$mode = ""
+$force = $false
+$action = "install"
+$keepExisting = $false
+$withRuntime = $true
+$verbose = $false
 $NON_INTERACTIVE = $env:MVM_NON_INTERACTIVE -in @("1", "true", "True", "TRUE")
+
+function Show-Help {
+    Write-Host "MatchBox quick installer v$installerVersion"
+    Write-Host ""
+    Write-Host "Installs MatchBox (RUST), the MVM version manager and the mx-module module manager."
+    Write-Host ""
+    Write-Host "USAGE"
+    Write-Host "  install-matchbox [version] [options]"
+    Write-Host ""
+    Write-Host "ARGUMENTS"
+    Write-Host "  [version]          'latest' (default), 'snapshot', or an exact version such as 1.2.3"
+    Write-Host ""
+    Write-Host "OPTIONS"
+    Write-Host "  -h, --help         Show this help"
+    Write-Host "      --system       Install for every user (needs an administrator PowerShell)"
+    Write-Host "      --user         Install for the current user"
+    Write-Host "      --force        Reinstall even if the version is already installed"
+    Write-Host "      --keep-existing  Exit cleanly when MatchBox is already installed"
+    Write-Host "      --uninstall    Remove MVM, mx-module and the MatchBox versions this installer put on the machine"
+    Write-Host "      --check-update Report whether a newer MatchBox release exists"
+    Write-Host "      --without-runtime  Install MVM and mx-module only; install MatchBox later with: mvm install latest"
+    Write-Host "  -y, --yes, --non-interactive"
+    Write-Host "                     Never prompt, use the recommended answers"
+    Write-Host "      --verbose      Show the output of every step"
+    Write-Host ""
+    Write-Host "LOCATIONS"
+    Write-Host "  user    MVM_HOME (default ~\.mvm), runtime home ~\.matchbox, User PATH"
+    Write-Host "  system  C:\MatchBox (MVM_INSTALL_HOME), Machine PATH and variables"
+    Write-Host ""
+    Write-Host "Learn more: $productUrl"
+}
+
 foreach ($argument in $args) {
-    switch ($argument) {
-        "-y" { $NON_INTERACTIVE = $true }
-        "--yes" { $NON_INTERACTIVE = $true }
-        "--non-interactive" { $NON_INTERACTIVE = $true }
-        "-h" {
-            Write-Host "Usage: install.ps1 [--yes]"
-            Write-Host ""
-            Write-Host "  --yes, -y, --non-interactive  Install with the recommended defaults without prompts."
-            exit 0
-        }
-        "--help" {
-            Write-Host "Usage: install.ps1 [--yes]"
-            Write-Host ""
-            Write-Host "  --yes, -y, --non-interactive  Install with the recommended defaults without prompts."
-            exit 0
-        }
-        default { throw "Unknown option: $argument" }
+    switch -Regex ($argument) {
+        '^(-h|--help|-Help)$' { Show-Help; exit 0 }
+        '^(--system|-System)$' { $mode = "system" }
+        '^(--user|-User)$' { $mode = "user" }
+        '^(--force|-Force)$' { $force = $true }
+        '^(--keep-existing|-KeepExisting)$' { $keepExisting = $true }
+        '^(--uninstall|-Uninstall)$' { $action = "uninstall" }
+        '^(--check-update|-CheckUpdate)$' { $action = "check" }
+        '^(--without-runtime|-WithoutRuntime)$' { $withRuntime = $false }
+        '^(--verbose|-Verbose)$' { $verbose = $true }
+        '^(-y|--yes|-Yes|--non-interactive|-NonInteractive)$' { $NON_INTERACTIVE = $true }
+        '^-' { throw "Unknown option: $argument. Run install-matchbox --help." }
+        default { $targetVersion = $argument }
     }
 }
+
+$isAdministrator = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $mode) { $mode = "user" }
+$scope = if ($mode -eq "system") { "Machine" } else { "User" }
+
+if ($mode -eq "system") {
+    $mvmHome = if ($env:MVM_INSTALL_HOME) { $env:MVM_INSTALL_HOME } else { "C:\MatchBox" }
+} else {
+    $mvmHome = if ($env:MVM_HOME) { $env:MVM_HOME } else { Join-Path $HOME ".mvm" }
+}
+$matchboxHome = if ($env:MATCHBOX_HOME) { $env:MATCHBOX_HOME } else { Join-Path $HOME ".matchbox" }
 
 $architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
 if ($architecture -notin @("X64", "Arm64")) {
@@ -33,16 +80,20 @@ if ($architecture -notin @("X64", "Arm64")) {
 $assetArchitecture = if ($architecture -eq "Arm64") { "arm64" } else { "x64" }
 $installDir = Join-Path $mvmHome "bin"
 $binary = Join-Path $installDir "mvm.exe"
-$tempBinary = Join-Path $installDir "mvm.exe.download"
+$mxBinary = Join-Path $installDir "mx-module.exe"
 $releaseVersion = if ($env:MVM_VERSION) { $env:MVM_VERSION } else { "latest" }
-if ($releaseVersion -eq "latest") {
-    $url = "https://github.com/$repository/releases/latest/download/mvm-windows-$assetArchitecture.exe"
-} else {
-    if ($releaseVersion.StartsWith("v")) { $releaseVersion = $releaseVersion.Substring(1) }
-    if ($releaseVersion -notmatch '^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?(\+[A-Za-z0-9.-]+)?$') {
-        throw "Invalid MVM version: $releaseVersion"
+
+function Get-ReleaseUrl {
+    param([string]$Asset)
+    if ($releaseVersion -eq "latest") {
+        return "https://github.com/$repository/releases/latest/download/$Asset"
     }
-    $url = "https://github.com/$repository/releases/download/v$releaseVersion/mvm-windows-$assetArchitecture.exe"
+    $version = $releaseVersion
+    if ($version.StartsWith("v")) { $version = $version.Substring(1) }
+    if ($version -notmatch '^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?(\+[A-Za-z0-9.-]+)?$') {
+        throw "Invalid MVM version: $version"
+    }
+    return "https://github.com/$repository/releases/download/v$version/$Asset"
 }
 
 $COLOR_RESET = ""; $COLOR_BOLD = ""; $COLOR_DIM = ""; $COLOR_ACCENT = ""; $COLOR_SUCCESS = ""; $COLOR_WARNING = ""; $COLOR_ERROR = ""
@@ -106,16 +157,6 @@ function Write-Info {
     Write-Host "  ${COLOR_SUCCESS}✓${COLOR_RESET}  $Text"
 }
 
-function Show-Plan {
-    Write-Section "Installation plan"
-    Write-Host "  Install to $mvmHome"
-    Write-Host ""
-    Write-Host "  ${COLOR_ACCENT}+${COLOR_RESET}  MVM version manager and launchers"
-    Write-Host "  ${COLOR_ACCENT}+${COLOR_RESET}  Shell integration for PowerShell"
-    Write-Host "  ${COLOR_ACCENT}+${COLOR_RESET}  MATCHBOX_HOME at $matchboxHome"
-    Write-Host "  ${COLOR_ACCENT}+${COLOR_RESET}  Add MVM and MatchBox bin directories to PATH"
-}
-
 function Write-Note {
     param([string]$Text)
     Write-Host "  ${COLOR_WARNING}!${COLOR_RESET}  $Text"
@@ -171,75 +212,167 @@ function Select-YesNo {
     }
 }
 
+
+function Show-Plan {
+    Write-Section "Installation plan"
+    Write-Host "  Mode       $mode"
+    Write-Host "  Version    MatchBox $targetVersion"
+    Write-Host "  Install to $mvmHome"
+    Write-Host "  Runtime    $matchboxHome"
+    Write-Host ""
+    if ($withRuntime) { Write-Host "  ${COLOR_ACCENT}+${COLOR_RESET}  MatchBox runtime, activated" }
+    Write-Host "  ${COLOR_ACCENT}+${COLOR_RESET}  MVM version manager and mx-module module manager"
+    Write-Host "  ${COLOR_ACCENT}+${COLOR_RESET}  MVM_HOME and MATCHBOX_HOME, and the bin folders on the $scope PATH"
+}
+
+function Get-InstalledRuntimeVersion {
+    $matchbox = Join-Path $installDir "matchbox.cmd"
+    if (-not (Test-Path -LiteralPath $matchbox)) { return "" }
+    $env:MVM_HOME = $mvmHome
+    $text = (& $matchbox --version 2>$null | Out-String)
+    if ($text -match '(?im)matchbox version[: ]*(\S+)') { return $Matches[1] }
+    return ""
+}
+
+function Get-LatestRuntimeVersion {
+    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$runtimeRepository/releases/latest" -UseBasicParsing
+    return ([string]$release.tag_name).TrimStart("v")
+}
+
+function Save-Tool {
+    param([string]$Name, [string]$Destination)
+    $download = "$Destination.download"
+    try {
+        Invoke-WebRequest -Uri (Get-ReleaseUrl "$Name-windows-$assetArchitecture.exe") -OutFile $download -UseBasicParsing
+        Move-Item -Path $download -Destination $Destination -Force
+    } finally {
+        if (Test-Path $download) { Remove-Item $download -Force }
+    }
+}
+
 function Install-Runtime {
-    Write-Section "Installing MatchBox"
-    Write-Progress -Activity "Installing MatchBox" -Status "Downloading latest release" -PercentComplete 0
-    Invoke-Step "Downloaded and installed the latest MatchBox" { & $binary install latest }
+    Write-Section "Installing MatchBox $targetVersion"
+    Write-Progress -Activity "Installing MatchBox" -Status "Downloading $targetVersion" -PercentComplete 0
+    $installArguments = @("install", $targetVersion)
+    if ($force) { $installArguments += "--force" }
+    Invoke-Step "Downloaded and installed MatchBox $targetVersion" { & $binary @installArguments }
     Write-Progress -Activity "Installing MatchBox" -Status "Activating release" -PercentComplete 85
-    Invoke-Step "Activated the latest MatchBox" { & $binary use latest }
+    Invoke-Step "Activated MatchBox $targetVersion" { & $binary use $targetVersion }
     Write-Progress -Activity "Installing MatchBox" -Completed
-    Write-Host "`n  MatchBox is ready."
 }
 
 function Show-Summary {
-    Write-Section "MVM is ready"
-    Write-Info "MVM installed at $binary"
-    Write-Host "`n  To use MVM in this terminal:"
+    Write-Section "MatchBox is ready"
+    $version = Get-InstalledRuntimeVersion
+    if (-not $version) { $version = $targetVersion }
+    if ($withRuntime) { Write-Info "MatchBox $version, MVM and mx-module installed ($mode) at $mvmHome" }
+    else { Write-Info "MVM and mx-module installed ($mode) at $mvmHome. Install MatchBox with: mvm install latest" }
+    Write-Host "`n  Open a new terminal to use MatchBox, or run:"
     Write-Host "    . `$PROFILE"
     Write-Host "`n  ${COLOR_BOLD}Quick start:${COLOR_RESET}"
-    Write-Host "    mvm install latest"
-    Write-Host "    mvm use latest"
     Write-Host "    matchbox --version"
+    Write-Host "    mx-module install <module>"
+    Write-Host "    mvm list-remote"
     Write-Host "`n  ${COLOR_DIM}Learn more: ${productUrl}${COLOR_RESET}`n"
+}
+
+function Invoke-CheckUpdate {
+    $latest = Get-LatestRuntimeVersion
+    $installed = Get-InstalledRuntimeVersion
+    $shown = if ($installed) { $installed } else { "none" }
+    Write-Host "  Installed  $shown"
+    Write-Host "  Latest     $latest"
+    if ($installed -eq $latest) { Write-Info "MatchBox is up to date" }
+    else { Write-Note "A newer MatchBox is available: install-matchbox latest" }
+}
+
+function Invoke-Uninstall {
+    if (-not (Test-Path -LiteralPath $mvmHome)) { throw "MatchBox is not installed at $mvmHome" }
+    if (-not $NON_INTERACTIVE -and $interactive) {
+        if (-not (Select-YesNo "Remove MVM, mx-module and every MatchBox version in ${mvmHome}?" "Yes, uninstall" "No, keep them")) {
+            Write-Host "`n  Nothing was removed.`n"
+            exit 0
+        }
+    }
+    Write-Section "Uninstalling MatchBox"
+    Remove-Item -LiteralPath $mvmHome -Recurse -Force
+    Write-Info "Removed $mvmHome"
+    foreach ($name in @("MVM_HOME")) { [Environment]::SetEnvironmentVariable($name, $null, $scope) }
+    $currentPath = [Environment]::GetEnvironmentVariable("Path", $scope)
+    $kept = @($currentPath -split ";" | Where-Object { $_ -and $_ -ne $installDir })
+    [Environment]::SetEnvironmentVariable("Path", ($kept -join ";"), $scope)
+    Write-Info "Removed MVM from the $scope PATH"
+    Write-Host "`n  ${COLOR_DIM}$matchboxHome is kept: it holds your modules and settings.${COLOR_RESET}`n"
 }
 
 Show-Banner
 Write-Host "  ${COLOR_DIM}Windows · windows-$assetArchitecture${COLOR_RESET}"
 
-New-Item -ItemType Directory -Path $installDir -Force | Out-Null
-try {
-    $localBinary = if ($env:MVM_BIN) { $env:MVM_BIN } else { "" }
-    if ($localBinary -and (Test-Path -LiteralPath $localBinary)) {
-        Copy-Item -LiteralPath $localBinary -Destination $tempBinary -Force
-    } else {
-        Invoke-WebRequest -Uri $url -OutFile $tempBinary -UseBasicParsing
-    }
-    Move-Item -Path $tempBinary -Destination $binary -Force
-} finally {
-    if (Test-Path $tempBinary) { Remove-Item $tempBinary -Force }
+if ($action -eq "check") { Invoke-CheckUpdate; exit 0 }
+if ($mode -eq "system" -and -not $isAdministrator) {
+    throw "A system wide install needs an administrator PowerShell."
+}
+if ($action -eq "uninstall") { Invoke-Uninstall; exit 0 }
+
+$installed = Get-InstalledRuntimeVersion
+if ($installed -and -not $force -and $keepExisting) {
+    Write-Info "MatchBox $installed is already installed. Keeping it."
+    exit 0
 }
 
-[Environment]::SetEnvironmentVariable("MVM_HOME", $mvmHome, "User")
-[Environment]::SetEnvironmentVariable("MATCHBOX_HOME", $matchboxHome, "User")
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-$pathEntries = @($userPath -split ";" | Where-Object { $_ })
+if ($interactive -and -not $NON_INTERACTIVE) {
+    if ($mode -eq "user" -and $isAdministrator -and -not $env:MVM_HOME) {
+        # Offered only to administrators: a normal user cannot install system wide.
+        if (-not (Select-YesNo "Where should MatchBox be installed?" "For my user (recommended)" "System wide, for every user")) {
+            $mode = "system"; $scope = "Machine"
+            $mvmHome = if ($env:MVM_INSTALL_HOME) { $env:MVM_INSTALL_HOME } else { "C:\MatchBox" }
+            $installDir = Join-Path $mvmHome "bin"; $binary = Join-Path $installDir "mvm.exe"; $mxBinary = Join-Path $installDir "mx-module.exe"
+        }
+    }
+    if ($targetVersion -eq "latest") {
+        if (-not (Select-YesNo "Which MatchBox version?" "Latest stable release (recommended)" "Latest snapshot")) { $targetVersion = "snapshot" }
+    }
+}
+
+Show-Plan
+Write-Section "Installing MVM"
+Write-Info "Detected windows-$assetArchitecture"
+New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+$localBinary = if ($env:MVM_BIN) { $env:MVM_BIN } else { "" }
+if ($localBinary -and (Test-Path -LiteralPath $localBinary)) {
+    Copy-Item -LiteralPath $localBinary -Destination $binary -Force
+} else {
+    Save-Tool "mvm" $binary
+}
+Write-Info "Downloaded MVM $releaseVersion"
+$localMx = if ($env:MX_MODULE_BIN) { $env:MX_MODULE_BIN } else { "" }
+if ($localMx -and (Test-Path -LiteralPath $localMx)) {
+    Copy-Item -LiteralPath $localMx -Destination $mxBinary -Force
+} else {
+    Save-Tool "mx-module" $mxBinary
+}
+Write-Info "Installed MVM and mx-module to $installDir"
+
+# Keep this installer next to them, so install-matchbox works later.
+$savedInstaller = Join-Path $installDir "install-matchbox.ps1"
+if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
+    Copy-Item -LiteralPath $PSCommandPath -Destination $savedInstaller -Force
+} else {
+    try { Invoke-WebRequest -Uri $scriptUrl -OutFile $savedInstaller -UseBasicParsing } catch { Write-Note "Could not save install-matchbox next to MVM" }
+}
+Set-Content -Path (Join-Path $installDir "install-matchbox.cmd") -Value "@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0install-matchbox.ps1`" %*`r`n"
+
+[Environment]::SetEnvironmentVariable("MVM_HOME", $mvmHome, $scope)
+[Environment]::SetEnvironmentVariable("MATCHBOX_HOME", $matchboxHome, $scope)
+$currentPath = [Environment]::GetEnvironmentVariable("Path", $scope)
+$pathEntries = @($currentPath -split ";" | Where-Object { $_ })
 if ($pathEntries -notcontains $installDir) {
-    $userPath = (@($pathEntries) + $installDir) -join ";"
-    [Environment]::SetEnvironmentVariable("Path", $userPath, "User")
+    [Environment]::SetEnvironmentVariable("Path", ((@($pathEntries) + $installDir) -join ";"), $scope)
 }
 $env:MVM_HOME = $mvmHome
 $env:MATCHBOX_HOME = $matchboxHome
 if (($env:Path -split ";") -notcontains $installDir) { $env:Path = "$installDir;$env:Path" }
 
-Show-Plan
-Write-Section "Installing MVM"
-Write-Info "Detected windows-$assetArchitecture"
-Write-Info "Downloaded MVM $releaseVersion"
-Write-Info "Installed MVM to $binary"
-Invoke-Step "Configured shell integration" { & $binary doctor --fix }
-
-if ($NON_INTERACTIVE) {
-    Install-Runtime
-} elseif ($interactive) {
-    if (Select-YesNo "Install the latest MatchBox runtime now?" "Yes, install and use it" "No, maybe later") {
-        Install-Runtime
-    } else {
-        Write-Host "`n  MatchBox install skipped. Install it later with:"
-        Write-Host "    mvm install latest"
-        Write-Host "    mvm use latest"
-        Write-Host "`n  ${COLOR_DIM}Learn more: ${productUrl}${COLOR_RESET}`n"
-        exit 0
-    }
-}
-
+if ($mode -eq "user") { Invoke-Step "Configured shell integration" { & $binary doctor --fix } }
+if ($withRuntime) { Install-Runtime }
 Show-Summary
