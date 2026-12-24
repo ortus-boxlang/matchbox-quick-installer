@@ -12,6 +12,14 @@ for file in "$PROJECT_ROOT"/src/completions/bash/*.bash; do
     if bash -n "$file"; then pass "$(basename "$file") parses"; else fail "$(basename "$file") parses"; fi
 done
 
+# The BoxLang sources must be valid BoxLang, not only what MatchBox accepts (a "#" in a string starts an
+# expression on the JVM). Skipped where BoxLang is not installed.
+if command -v boxlang >/dev/null 2>&1; then
+    CHECK="$(JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Dfile.encoding=UTF-8" boxlang check --source "$PROJECT_ROOT/src" 2>&1)" && pass "boxlang check accepts src/" || fail "boxlang check accepts src/ ($(printf '%s' "$CHECK" | grep -v 'Picked up' | head -c 600 | tr '\n' '|'))"
+else
+    printf 'SKIP [%s]: boxlang is not installed, so boxlang check did not run\n' "$SPEC_NAME"
+fi
+
 # Windows PowerShell 5 reads a file without a BOM as ANSI, which breaks the non-ASCII characters.
 for file in "$PROJECT_ROOT"/install/*.ps1 "$PROJECT_ROOT"/src/completions/powershell/*.ps1; do
     if LC_ALL=C grep -q "$(printf '[\200-\377]')" "$file" 2>/dev/null; then

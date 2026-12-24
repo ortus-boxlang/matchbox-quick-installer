@@ -301,7 +301,7 @@ function writeLauncher( folder, moduleName, command ) {
         return;
     }
     var lines = [
-        "##!/bin/sh",
+        chr( 35 ) & "!/bin/sh",
         "if [ -z ""${MATCHBOX_PROCESS_PATH:-}"" ]; then",
         "	MATCHBOX_PROCESS_PATH=""$0""",
         "	case ""$MATCHBOX_PROCESS_PATH"" in",
@@ -318,7 +318,6 @@ function writeLauncher( folder, moduleName, command ) {
         "fi",
         "exec matchbox module:" & moduleName & " ""$@"""
     ];
-    lines[ 1 ] = "#!/bin/sh";
     var path = folder & "/" & command;
     fileWrite( path, arrayToList( lines, chr( 10 ) ) & chr( 10 ) );
     fileSetAccessMode( path, "755" );
@@ -644,7 +643,7 @@ function showHelp() {
     say( "EXAMPLES:" );
     say( "  mx-module install bx-strings" );
     say( "  mx-module install bx-strings@1.0.0 bx-ai --local" );
-    say( "  mx-module install                 # install ./box.json dependencies" );
+    say( "  mx-module install                 " & chr( 35 ) & " install ./box.json dependencies" );
     say( "  mx-module remove bx-strings --force" );
     say( "" );
     say( "MATCHBOX_HOME defaults to ~/.matchbox. Launchers call MATCHBOX_BINARY, else matchbox." );

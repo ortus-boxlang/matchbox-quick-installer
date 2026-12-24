@@ -32,6 +32,8 @@ if [[ -z "$MATCHBOX_BIN" ]]; then
 fi
 export MATCHBOX_BIN
 MVM_BINARY="$ROOT/build/mvm$MVM_EXE"
+# The sources must be valid BoxLang on the JVM too, not only what MatchBox accepts.
+"${BOX_LANG_BIN:-boxlang}" check --source ./src
 MVM_OUTPUT="build/mvm$MVM_EXE" ./build.sh
 PROGRAM=mx-module MVM_OUTPUT="build/mx-module$MVM_EXE" ./build.sh
 
