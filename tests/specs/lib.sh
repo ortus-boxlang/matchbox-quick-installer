@@ -31,7 +31,7 @@ assert_contains() {
     # assert_contains <needle> <haystack> <message>
     case "$2" in
         *"$1"*) pass "$3" ;;
-        *) fail "$3 (expected to find: $1)" ;;
+        *) fail "$3 (expected to find: $1; got: $(printf '%s' "$2" | head -c 400 | tr '\n' '|'))" ;;
     esac
 }
 
