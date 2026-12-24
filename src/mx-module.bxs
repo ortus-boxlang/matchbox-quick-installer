@@ -560,7 +560,8 @@ function findOutdated( modulesDir, parentFolder="", depth=0 ) {
         var installed = moduleVersion( entry );
         var latest = ( forgebox( "/entry/" & name & "/latest" ).data ?: {} ).version ?: "";
         arrayAppend( rows, { name: name, installed: installed, latest: latest, folder: entry, depth: depth, outdated: len( latest ) && latest != installed } );
-        arrayAppend( rows, findOutdated( modulesDir, entry & "/modules", depth + 1 ), true );
+        // arrayAppend( array, other, true ) is not available in older MatchBox compilers.
+        for ( var nested in findOutdated( modulesDir, entry & "/modules", depth + 1 ) ) arrayAppend( rows, nested );
     }
     return rows;
 }
@@ -664,61 +665,88 @@ function moduleList( positionals ) {
     return modules;
 }
 
-var cli = cliGetArgs();
-var args = cli.positionals;
-var command = arrayLen( args ) ? lCase( trim( args[ 1 ] ) ) : "";
-var rest = arrayLen( args ) > 1 ? arraySlice( args, 2 ) : [];
-var local = cli.options.keyExists( "local" ) && cli.options.local;
-var force = cli.options.keyExists( "force" ) && cli.options.force;
-var modulesDir = modulesHome( local );
-var scope = local ? "local ./boxlang_modules" : "global " & modulesDir;
-
-switch ( command ) {
-    case "":
-    case "help":
-    case "--help":
-    case "-h":
-        showHelp();
-        break;
-    case "version":
-    case "--version":
-    case "-v":
-        say( "mx-module version: " & MX_VERSION );
-        say( "Commit: " & MX_COMMIT );
-        say( "Built on: " & MX_BUILT_ON );
-        break;
-    case "install":
-        var requested = moduleList( rest );
-        if ( !arrayLen( requested ) ) {
-            if ( !fileExists( "box.json" ) ) fail( "No modules given and no ./box.json to read dependencies from" );
-            var wanted = readJson( "box.json" ).dependencies ?: {};
-            for ( var name in structKeyArray( wanted ) ) {
-                var version = wanted[ name ];
-                arrayAppend( requested, ( !len( version ) || version == "*" ) ? name : name & "@" & version );
-            }
-            if ( !arrayLen( requested ) ) {
-                note( "📭 ./box.json has no dependencies to install" );
-            }
+/**
+ * Install the named modules, or the dependencies of ./box.json when none are named.
+ *
+ * @param requested Module specs from the command line.
+ * @param modulesDir Folder to install into.
+ * @param local True for a project-local install.
+ */
+function runInstall( requested, modulesDir, local ) {
+    if ( !arrayLen( requested ) ) {
+        if ( !fileExists( "box.json" ) ) fail( "No modules given and no ./box.json to read dependencies from" );
+        var wanted = readJson( "box.json" ).dependencies ?: {};
+        for ( var name in structKeyArray( wanted ) ) {
+            var version = wanted[ name ];
+            arrayAppend( requested, ( !len( version ) || version == "*" ) ? name : name & "@" & version );
         }
-        for ( var spec in requested ) installModule( spec, modulesDir, local );
-        break;
-    case "remove":
-    case "uninstall":
-        var targets = moduleList( rest );
-        if ( !arrayLen( targets ) ) fail( "You must specify a module to remove. Usage: mx-module remove <module> [--force] [--local]" );
-        for ( var target in targets ) removeModule( target, modulesDir, local, force );
-        break;
-    case "list":
-    case "ls":
-        listModules( modulesDir, scope );
-        break;
-    case "outdated":
-        reportOutdated( modulesDir, scope );
-        break;
-    case "update":
-        updateModules( moduleList( rest ), modulesDir, local, scope );
-        break;
-    default:
-        note( "💡 Commands: " & replace( MX_COMMANDS, " ", ", ", "all" ) );
-        fail( "Unknown command: " & command & ". Run 'mx-module help' for usage." );
+        if ( !arrayLen( requested ) ) note( "📭 ./box.json has no dependencies to install" );
+    }
+    for ( var spec in requested ) installModule( spec, modulesDir, local );
 }
+
+/**
+ * Remove the named modules.
+ *
+ * @param targets Module names from the command line.
+ * @param modulesDir Modules folder.
+ * @param local True for a project-local install.
+ * @param force Skip the confirmation prompt.
+ */
+function runRemove( targets, modulesDir, local, force ) {
+    if ( !arrayLen( targets ) ) fail( "You must specify a module to remove. Usage: mx-module remove <module> [--force] [--local]" );
+    for ( var target in targets ) removeModule( target, modulesDir, local, force );
+}
+
+/**
+ * Run one command line. Each command is a function: the top level of a script keeps no locals of its own,
+ * because older MatchBox compilers mix up the locals of different switch cases.
+ *
+ * @param cli Parsed command line from cliGetArgs().
+ */
+function runCommand( cli ) {
+    var args = cli.positionals;
+    var command = arrayLen( args ) ? lCase( trim( args[ 1 ] ) ) : "";
+    var rest = arrayLen( args ) > 1 ? arraySlice( args, 2 ) : [];
+    var local = cli.options.keyExists( "local" ) && cli.options.local;
+    var force = cli.options.keyExists( "force" ) && cli.options.force;
+    var modulesDir = modulesHome( local );
+    var scope = local ? "local ./boxlang_modules" : "global " & modulesDir;
+    switch ( command ) {
+        case "":
+        case "help":
+        case "--help":
+        case "-h":
+            showHelp();
+            break;
+        case "version":
+        case "--version":
+        case "-v":
+            say( "mx-module version: " & MX_VERSION );
+            say( "Commit: " & MX_COMMIT );
+            say( "Built on: " & MX_BUILT_ON );
+            break;
+        case "install":
+            runInstall( moduleList( rest ), modulesDir, local );
+            break;
+        case "remove":
+        case "uninstall":
+            runRemove( moduleList( rest ), modulesDir, local, force );
+            break;
+        case "list":
+        case "ls":
+            listModules( modulesDir, scope );
+            break;
+        case "outdated":
+            reportOutdated( modulesDir, scope );
+            break;
+        case "update":
+            updateModules( moduleList( rest ), modulesDir, local, scope );
+            break;
+        default:
+            note( "💡 Commands: " & replace( MX_COMMANDS, " ", ", ", "all" ) );
+            fail( "Unknown command: " & command & ". Run 'mx-module help' for usage." );
+    }
+}
+
+runCommand( cliGetArgs() );
