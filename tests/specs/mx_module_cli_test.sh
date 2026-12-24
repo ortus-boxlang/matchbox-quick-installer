@@ -13,16 +13,23 @@ mx() {
     NO_COLOR=1 MATCHBOX_HOME="$SANDBOX/home" MX_FORGEBOX_API="http://127.0.0.1:9/api/v1" "$MX_BIN" "$@" 2>&1
 }
 
-HELP="$(mx help)"
+# For commands that must succeed: a failure is reported with its output instead of ending the spec silently.
+mx_ok() {
+    mx_output="$(mx "$@")" && mx_status=0 || mx_status=$?
+    if [ "$mx_status" -ne 0 ]; then fail "mx-module $* exited $mx_status: $mx_output"; fi
+    printf '%s' "$mx_output"
+}
+
+HELP="$(mx_ok help)"
 for word in install remove list outdated update version --local --force; do
     assert_contains "$word" "$HELP" "help lists $word"
 done
 assert_contains 'ForgeBox' "$HELP" "help names ForgeBox"
 assert_contains 'MATCHBOX_HOME' "$HELP" "help names MATCHBOX_HOME"
-assert_equals "$HELP" "$(mx)" "no arguments shows the help"
-assert_equals "$HELP" "$(mx --help)" "--help shows the help"
+assert_equals "$HELP" "$(mx_ok)" "no arguments shows the help"
+assert_equals "$HELP" "$(mx_ok --help)" "--help shows the help"
 
-VERSION="$(mx version)"
+VERSION="$(mx_ok version)"
 assert_contains 'mx-module version:' "$VERSION" "version shows the version"
 assert_contains 'Commit:' "$VERSION" "version shows the commit"
 assert_contains 'Built on:' "$VERSION" "version shows the build time"
@@ -35,20 +42,20 @@ if OUT="$(mx install)"; then fail "install without modules and without box.json 
 assert_contains 'box.json' "$OUT" "the error mentions box.json"
 
 printf '{"dependencies":{}}' >box.json
-OUT="$(mx install)"
+OUT="$(mx_ok install)"
 assert_contains 'no dependencies' "$OUT" "an empty box.json installs nothing"
 
 if OUT="$(mx remove)"; then fail "remove without a module fails"; else pass "remove without a module fails"; fi
 assert_contains 'You must specify a module' "$OUT" "the error says a module is needed"
 
-OUT="$(mx remove not-installed --force)"
+OUT="$(mx_ok remove not-installed --force)"
 assert_contains 'is not installed' "$OUT" "removing a missing module says so"
 
-OUT="$(mx list)"
+OUT="$(mx_ok list)"
 assert_contains 'No module' "$OUT" "list on an empty home says so"
-OUT="$(mx list --local)"
+OUT="$(mx_ok list --local)"
 assert_contains 'No modules' "$OUT" "list --local on an empty project says so"
-OUT="$(mx outdated)"
+OUT="$(mx_ok outdated)"
 assert_contains 'No modules installed' "$OUT" "outdated on an empty home says so"
 
 if OUT="$(mx install some-module)"; then fail "install fails when ForgeBox cannot be reached"; else pass "install fails when ForgeBox cannot be reached"; fi
