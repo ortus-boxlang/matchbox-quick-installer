@@ -315,9 +315,21 @@ if ($mode -eq "system" -and -not $isAdministrator) {
 if ($action -eq "uninstall") { Invoke-Uninstall; exit 0 }
 
 $installed = Get-InstalledRuntimeVersion
-if ($installed -and -not $force -and $keepExisting) {
-    Write-Info "MatchBox $installed is already installed. Keeping it."
-    exit 0
+if ($installed -and -not $force) {
+    if ($keepExisting) {
+        Write-Info "MatchBox $installed is already installed. Keeping it."
+        exit 0
+    }
+    if ($targetVersion -eq $installed) {
+        Write-Info "MatchBox $installed is already installed. Use --force to reinstall."
+        exit 0
+    }
+    if ($interactive -and -not $NON_INTERACTIVE) {
+        if (-not (Select-YesNo "MatchBox $installed is already installed" "Install MatchBox $targetVersion over it" "Keep the installed version")) {
+            Write-Host "`n  Keeping MatchBox $installed.`n"
+            exit 0
+        }
+    }
 }
 
 if ($interactive -and -not $NON_INTERACTIVE) {

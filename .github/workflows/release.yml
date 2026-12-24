@@ -88,8 +88,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # MVM's native binary is glibc-linked, so the smoke suite targets glibc distros.
-        distro: [debian, ubuntu, fedora, arch]
+        # MVM's native binary is glibc-linked: the Alpine run skips the specs that need the binaries and
+        # checks that the installer refuses musl.
+        distro: [debian, ubuntu, fedora, arch, alpine]
     steps:
       - uses: actions/checkout@v4
 

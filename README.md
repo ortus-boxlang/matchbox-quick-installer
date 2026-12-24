@@ -83,6 +83,14 @@ The installer adds MVM to your user PATH and installs a shell initialization scr
 
 A value you already exported is preserved; the defaults apply only when the variable is unset.
 
+### Shell completions
+
+`install-matchbox` installs completion scripts for `mx-module` and `install-matchbox` next to MVM's own (Bash, Zsh and Fish; PowerShell on Windows). The generated shell initialization loads them. They complete commands, flags, the version channels, and the modules you have installed (`mx-module remove` and `update`, aware of `--local`). `mvm update` refreshes them from the release, and `mvm completion <bash|zsh|fish>` prints the completion script for `mvm` itself. The static files live in `src/completions/` and are published as `completion-<tool>.<shell>` release assets.
+
+### What the installer shows
+
+On a terminal the installer draws the MatchBox banner and the installation plan, asks where to install and which version, and runs each step with a spinner and the elapsed time. Downloads show a real percentage. If MatchBox is already installed, it offers to install over it, keep it, or uninstall. Every step is logged to a file that is deleted on success and kept, with its path printed, when something fails. `--verbose` prints the output of each step. Without a terminal, or with `NO_COLOR` set, the output is plain text.
+
 ## Modules with mx-module
 
 ```sh
@@ -136,11 +144,23 @@ Downloads must have published `version.json` metadata and a matching SHA-256 che
 Build with an installed MatchBox compiler, or set `MATCHBOX_BIN` to its path:
 
 ```sh
-./build.sh
-./tests/integration/run.sh
+./build.sh                       # build/mvm
+PROGRAM=mx-module ./build.sh     # build/mx-module
 ```
 
-The integration suite needs MatchBox, CommandBox (to install TestBox on first run), and network access for real GitHub releases. CI also runs the suite across Linux, macOS, and Windows runners plus a container smoke suite on Debian, Ubuntu, Fedora, and Arch; MVM's native binary is glibc-linked, so Alpine is not part of the container matrix. Set `GITHUB_TOKEN` (or `GH_TOKEN`) when running the suite against live GitHub releases to avoid unauthenticated API rate limits.
+### Test suites
+
+| Suite | What it covers | How to run |
+|---|---|---|
+| `tests/specs/*_test.sh` | The installer (arguments, user and system installs, existing installs, uninstall, requirements, UI output), completions in every shell, shell initialization, `mvm` and `mx-module` on the command line, and repository checks | `sh tests/run.sh` (builds both programs first), or one spec: `MVM_BIN=build/mvm MX_BIN=build/mx-module sh tests/specs/completions_test.sh` |
+| `tests/mx-module/` | `mx-module` against a fake ForgeBox: install, nested dependencies, launchers, list, outdated, update, remove, `--local` | `MX_MODULE_BIN=build/mx-module python3 tests/mx-module/test_mx_module.py` |
+| `tests/powershell/*.Tests.ps1` | The Windows installer, its completions and its encoding | `tests\powershell\run.ps1` |
+| `tests/specs/MvmCliSpec.bx` | MVM against real GitHub releases (TestBox) | `./tests/integration/run.sh` |
+| `tests/run-all.sh [distro]` | The shell specs in Docker on Debian, Ubuntu, Fedora, Arch and Alpine | `sh tests/run-all.sh arch` |
+
+The specs run the installer against stand-ins for the release downloads, so they need no network and never touch your home folder. A spec that needs the real `mvm` or `mx-module` build skips itself without one. Alpine (musl) cannot run the glibc binaries: there the run proves that the installer refuses the system cleanly.
+
+The integration suite needs MatchBox, CommandBox (to install TestBox on first run), and network access for real GitHub releases. CI also runs the suite across Linux, macOS, and Windows runners plus the container specs. Set `GITHUB_TOKEN` (or `GH_TOKEN`) when running the suite against live GitHub releases to avoid unauthenticated API rate limits.
 
 When a push to `development` updates a promotion PR to `main`, the PR's MVM Release jobs are skipped to avoid duplicating the push pipeline. Check the `development` push run for its results; the skipped PR jobs do not test a separate merge with `main`. Other PRs and newly opened promotion PRs run normally. CodeQL runs separately.
 

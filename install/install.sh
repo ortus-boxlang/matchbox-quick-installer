@@ -451,7 +451,13 @@ check_requirements() {
     section "Checking requirements"
     if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
         if [[ "$NON_INTERACTIVE" == "yes" ]] || { [[ -n "$PROMPT_DEVICE" ]] && select_yes_no "curl or wget is required to download MatchBox. Install curl now?" "Yes, install curl" "No, I will do it"; }; then
-            run_command "Installed curl" install_requirement curl || die "Could not install curl. Install curl or wget and run the installer again."
+            if install_requirement curl >"$TEMP_DIR/requirement.log" 2>&1; then
+                cat "$TEMP_DIR/requirement.log" >>"$INSTALL_LOG"
+                info "Installed curl"
+            else
+                cat "$TEMP_DIR/requirement.log" >>"$INSTALL_LOG"
+                die "curl or wget is required and could not be installed here. Install one and run the installer again."
+            fi
         else
             die "curl or wget is required. Install one and run the installer again."
         fi
