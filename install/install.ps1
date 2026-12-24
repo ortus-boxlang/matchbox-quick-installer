@@ -353,6 +353,23 @@ if ($localMx -and (Test-Path -LiteralPath $localMx)) {
 }
 Write-Info "Installed MVM and mx-module to $installDir"
 
+# Completion scripts for mx-module and install-matchbox are release assets; a miss is a note, not a failure.
+$completionDir = Join-Path $mvmHome "completions"
+New-Item -ItemType Directory -Path $completionDir -Force | Out-Null
+$missingCompletions = 0
+foreach ($tool in @("mx-module", "install-matchbox")) {
+    $localCompletion = if ($env:MATCHBOX_COMPLETIONS_DIR) { Join-Path $env:MATCHBOX_COMPLETIONS_DIR "$tool.ps1" } else { "" }
+    try {
+        if ($localCompletion -and (Test-Path -LiteralPath $localCompletion)) {
+            Copy-Item -LiteralPath $localCompletion -Destination (Join-Path $completionDir "$tool.ps1") -Force
+        } else {
+            Invoke-WebRequest -Uri (Get-ReleaseUrl "completion-$tool.ps1") -OutFile (Join-Path $completionDir "$tool.ps1") -UseBasicParsing
+        }
+    } catch { $missingCompletions++ }
+}
+if ($missingCompletions -gt 0) { Write-Note "Could not download $missingCompletions completion file(s). Run mvm update to try again." }
+else { Write-Info "Installed completions for mx-module and install-matchbox" }
+
 # Keep this installer next to them, so install-matchbox works later.
 $savedInstaller = Join-Path $installDir "install-matchbox.ps1"
 if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {

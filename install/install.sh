@@ -94,7 +94,11 @@ CURSOR_SAVED=no
 TEMP_DIR=""
 
 cleanup() {
+    local status=$?
     if [[ -n "${TEMP_DIR:-}" ]]; then rm -rf "${TEMP_DIR:?}"; fi
+    if [[ -n "${INSTALL_LOG:-}" && -f "$INSTALL_LOG" ]]; then
+        if ((status == 0)); then rm -f "${INSTALL_LOG:?}"; else printf '  %s!%s  Installer log: %s\n' "$COLOR_WARNING" "$COLOR_RESET" "$INSTALL_LOG" >&2; fi
+    fi
     if [[ "$CURSOR_SAVED" == "yes" ]]; then
         printf '\0338\033[?25h'
     fi
@@ -184,46 +188,93 @@ die() {
     exit 1
 }
 
+# Every task writes to the installer log. It is removed when the install succeeds and kept, with its path
+# printed, when something fails.
+INSTALL_LOG=""
+
+log_line() {
+    if [[ -n "$INSTALL_LOG" ]]; then printf '%s\n' "$*" >>"$INSTALL_LOG"; fi
+}
+
+task_failed() {
+    # task_failed <label> <task-output-file>
+    printf '\r\033[K' 2>/dev/null || true
+    cat "$2" >&2
+    log_line "FAILED: $1"
+    die "$1 failed. The installer log is $INSTALL_LOG"
+}
+
 run_command() {
     local label="$1" output="$TEMP_DIR/task.log"
     shift
+    log_line "> $label: $*"
     if "$@" >"$output" 2>&1; then
+        cat "$output" >>"$INSTALL_LOG"
         info "$label"
         if [[ "$VERBOSE" == yes ]]; then cat "$output"; fi
     else
-        cat "$output" >&2
-        die "$label failed"
+        cat "$output" >>"$INSTALL_LOG"
+        task_failed "$label" "$output"
     fi
 }
 
+# Runs a command with a spinner and the elapsed time. When TASK_FILE and TASK_TOTAL (bytes) are set, the
+# size of TASK_FILE shows as a real download percentage and bar instead.
 run_task_progress() {
     local label="$1" output="$TEMP_DIR/progress.log"
     shift
-    local pid percent=0 filled bar
+    local pid frame=0 percent size filled bar i started elapsed
+    local -a frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
     if [[ "$RICH_TERMINAL" != "yes" ]]; then
         run_command "$label" "$@"
         return
     fi
+    log_line "> $label: $*"
     "$@" >"$output" 2>&1 &
     pid=$!
+    started=$SECONDS
     while kill -0 "$pid" 2>/dev/null; do
-        percent=$((percent + 2))
-        if ((percent > 95)); then percent=95; fi
-        filled=$((percent / 4))
-        bar=""
-        for ((i = 0; i < 25; i++)); do
-            if ((i < filled)); then bar+='█'; else bar+='░'; fi
-        done
-        printf '\r  %s%s%s  %-38s [%s] %3d%%' "$COLOR_ACCENT" '⠋' "$COLOR_RESET" "$label" "$bar" "$percent"
-        sleep 0.2
+        elapsed=$((SECONDS - started))
+        if [[ -n "${TASK_FILE:-}" && "${TASK_TOTAL:-0}" -gt 0 && -f "$TASK_FILE" ]]; then
+            size="$(wc -c <"$TASK_FILE" | tr -d ' ')"
+            percent=$((size * 100 / TASK_TOTAL))
+            if ((percent > 99)); then percent=99; fi
+            filled=$((percent / 4))
+            bar=""
+            for ((i = 0; i < 25; i++)); do
+                if ((i < filled)); then bar+='█'; else bar+='░'; fi
+            done
+            printf '\r  %s%s%s  %-34s [%s] %3d%%' "$COLOR_ACCENT" "${frames[$((frame % 10))]}" "$COLOR_RESET" "$label" "$bar" "$percent"
+        else
+            printf '\r  %s%s%s  %-34s %s%ds%s' "$COLOR_ACCENT" "${frames[$((frame % 10))]}" "$COLOR_RESET" "$label" "$COLOR_DIM" "$elapsed" "$COLOR_RESET"
+        fi
+        frame=$((frame + 1))
+        sleep 0.1
     done
+    cat "$output" >>"$INSTALL_LOG"
     if wait "$pid"; then
-        printf '\r  %s✓%s  %-38s [%s] 100%%\n' "$COLOR_SUCCESS" "$COLOR_RESET" "$label" '█████████████████████████'
+        printf '\r\033[K'
+        info "$label"
+        if [[ "$VERBOSE" == yes ]]; then cat "$output"; fi
     else
-        printf '\r\n'
-        cat "$output" >&2
-        die "$label failed"
+        task_failed "$label" "$output"
     fi
+}
+
+content_length() {
+    # Size in bytes of the file at a URL, or 0 when the server does not say.
+    local length=""
+    if command -v curl >/dev/null 2>&1; then
+        length="$(curl -fsSLI --retry 2 "$1" 2>/dev/null | tr -d '\r' | sed -n 's/^[Cc]ontent-[Ll]ength: *//p' | tail -n 1)"
+    fi
+    if [[ "$length" =~ ^[0-9]+$ ]]; then printf '%s' "$length"; else printf '0'; fi
+}
+
+fetch_with_progress() {
+    # fetch_with_progress <label> <url> <output>
+    local total
+    total="$(content_length "$2")"
+    TASK_FILE="$3" TASK_TOTAL="$total" run_task_progress "$1" fetch "$2" "$3"
 }
 
 read_menu_key() {
@@ -502,7 +553,7 @@ download_tools() {
     mkdir -p "$MVM_HOME/bin"
     for tool in mvm mx-module; do
         asset="$tool-$PLATFORM-$ARCH"
-        run_task_progress "Downloading $tool" fetch "$(release_url "$asset")" "$TEMP_DIR/$tool"
+        fetch_with_progress "Downloading $tool" "$(release_url "$asset")" "$TEMP_DIR/$tool"
         chmod +x "$TEMP_DIR/$tool"
         mv "$TEMP_DIR/$tool" "$MVM_HOME/bin/$tool"
     done
@@ -514,6 +565,27 @@ download_tools() {
         fetch "$SCRIPT_URL" "$MVM_HOME/bin/install-matchbox" || note "Could not save install-matchbox next to MVM"
     fi
     if [[ -f "$MVM_HOME/bin/install-matchbox" ]]; then chmod +x "$MVM_HOME/bin/install-matchbox"; fi
+}
+
+download_completions() {
+    # Completion scripts for mx-module and install-matchbox are release assets; a miss is a note, not a failure.
+    local name ext asset missing=0
+    mkdir -p "$MVM_HOME/completions"
+    for name in mx-module install-matchbox; do
+        for ext in bash zsh fish; do
+            asset="completion-$name.$ext"
+            if fetch "$(release_url "$asset")" "$TEMP_DIR/$asset" 2>/dev/null; then
+                mv "$TEMP_DIR/$asset" "$MVM_HOME/completions/$name.$ext"
+            else
+                missing=$((missing + 1))
+            fi
+        done
+    done
+    if ((missing > 0)); then
+        note "Could not download $missing completion file(s). Run mvm update to try again."
+    else
+        info "Installed completions for mx-module and install-matchbox"
+    fi
 }
 
 install_runtime() {
@@ -594,14 +666,29 @@ if [[ "$MODE" == system && "$(id -u)" -ne 0 ]]; then die "A system wide install 
 
 installed=""
 installed="$(installed_runtime_version || true)"
-if [[ -n "$installed" && "$FORCE" == no && "$KEEP_EXISTING" == yes ]]; then
-    info "MatchBox $installed is already installed. Keeping it."
-    exit 0
+if [[ -n "$installed" && "$FORCE" == no ]]; then
+    if [[ "$KEEP_EXISTING" == yes ]]; then
+        info "MatchBox $installed is already installed. Keeping it."
+        exit 0
+    fi
+    if [[ "$TARGET_VERSION" == "$installed" ]]; then
+        info "MatchBox $installed is already installed. Use --force to reinstall."
+        exit 0
+    fi
+    if [[ "$NON_INTERACTIVE" == "no" && -n "$PROMPT_DEVICE" ]]; then
+        select_option "MatchBox $installed is already installed" existing_choice \
+            "Install MatchBox $TARGET_VERSION over it" "Keep the installed version" "Uninstall MatchBox" || die "Installation cancelled."
+        case "$existing_choice" in
+            1) printf '\n  Keeping MatchBox %s.\n\n' "$installed"; exit 0 ;;
+            2) do_uninstall; exit 0 ;;
+        esac
+    fi
 fi
 
 choose_setup
 show_plan
 TEMP_DIR="$(mktemp -d)"
+INSTALL_LOG="$(mktemp "${TMPDIR:-/tmp}/install-matchbox-log.XXXXXX")"
 check_requirements
 section "Installing MVM"
 mkdir -p "$MVM_HOME"
@@ -609,6 +696,7 @@ MVM_HOME="$(cd "$MVM_HOME" && pwd)"
 export MVM_HOME
 run_command "Detected $PLATFORM-$ARCH" true
 download_tools
+download_completions
 if [[ "$WITH_RUNTIME" == yes ]]; then install_runtime; fi
 if [[ "$MODE" == user ]]; then
     export PATH="$MVM_HOME/bin:$PATH"

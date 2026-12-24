@@ -183,6 +183,15 @@ jobs:
             cp "build/$PROGRAM-$MVM_PLATFORM$MVM_EXE" "release-assets/$PROGRAM-$MVM_PLATFORM$MVM_EXE"
             "release-assets/$PROGRAM-$MVM_PLATFORM$MVM_EXE" version
           done
+          # Completion scripts are the same on every platform: publish them once, as completion-<tool>.<shell>.
+          if [[ "$MVM_PLATFORM" == "linux-x64" ]]; then
+            for shell_dir in bash zsh fish powershell; do
+              for file in src/completions/$shell_dir/*; do
+                name="$(basename "$file")"
+                cp "$file" "release-assets/completion-$name"
+              done
+            done
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

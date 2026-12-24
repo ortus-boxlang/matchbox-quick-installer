@@ -877,6 +877,41 @@ function updateMxModule( release, failFast=true ) {
 }
 
 /**
+ * Refresh the completion scripts for mx-module and install-matchbox from a release.
+ *
+ * @param release GitHub release struct.
+ *
+ * @return Number of files written.
+ */
+function updateCompletionFiles( release ) {
+    var directory = MVM_HOME & "/completions";
+    var extensions = isWindows() ? [ "ps1" ] : [ "bash", "zsh", "fish" ];
+    var written = 0;
+    if ( !directoryExists( directory ) ) directoryCreate( directory, true );
+    for ( var tool in [ "mx-module", "install-matchbox" ] ) {
+        for ( var extension in extensions ) {
+            var assetUrl = findReleaseAsset( release, "completion-" & tool & "." & extension );
+            if ( !len( assetUrl ) ) continue;
+            var downloadPath = MVM_CACHE & "/completion-" & createUUID() & ".download";
+            try {
+                var response = jsonDeserialize( http({ url: assetUrl, path: downloadPath, timeout: 60 }).get() );
+                if ( response.status == 200 && fileExists( downloadPath ) && fileInfo( downloadPath ).size > 0 ) {
+                    var target = directory & "/" & tool & "." & extension;
+                    if ( fileExists( target ) ) fileDelete( target );
+                    fileMove( downloadPath, target );
+                    written++;
+                }
+            } catch ( any e ) {
+                println( "Could not refresh " & tool & "." & extension & ": " & e.message );
+            }
+            if ( fileExists( downloadPath ) ) fileDelete( downloadPath );
+        }
+    }
+    if ( written ) println( "Updated " & written & " completion file" & ( written == 1 ? "" : "s" ) & "." );
+    return written;
+}
+
+/**
  * CLI handler for mvm update: refreshes mvm and mx-module.
  *
  * @return Nothing.
@@ -885,6 +920,7 @@ function updateMvmCommand() {
     var release = getLatestMvmRelease();
     updateMvmExecutable( release );
     updateMxModule( release );
+    updateCompletionFiles( release );
 }
 
 /**
@@ -1073,6 +1109,9 @@ function getShellInitScript( shellName ) {
         arrayAppend( lines, '    set -gx PATH "$MATCHBOX_HOME/bin" $PATH' );
         arrayAppend( lines, 'end' );
         arrayAppend( lines, 'test -s "$MVM_HOME/completions/mvm.fish"; and source "$MVM_HOME/completions/mvm.fish"' );
+        arrayAppend( lines, 'for __mvm_tool in mx-module install-matchbox' );
+        arrayAppend( lines, '    test -s "$MVM_HOME/completions/$__mvm_tool.fish"; and source "$MVM_HOME/completions/$__mvm_tool.fish"' );
+        arrayAppend( lines, 'end' );
     } else if ( shellName == "powershell" ) {
         arrayAppend( lines, "if (-not $env:MVM_HOME) { $env:MVM_HOME = Join-Path $HOME '.mvm' }" );
         arrayAppend( lines, "$mvmBin = Join-Path $env:MVM_HOME 'bin'" );
@@ -1081,6 +1120,10 @@ function getShellInitScript( shellName ) {
         arrayAppend( lines, "if (-not $env:MATCHBOX_HOME) { $env:MATCHBOX_HOME = Join-Path $HOME '.matchbox' }" );
         arrayAppend( lines, "$matchboxBin = Join-Path $env:MATCHBOX_HOME 'bin'" );
         arrayAppend( lines, 'if ($pathEntries -notcontains $matchboxBin) { $env:Path = "$matchboxBin$([IO.Path]::PathSeparator)$env:Path" }' );
+        arrayAppend( lines, 'foreach ($tool in "mx-module", "install-matchbox") {' );
+        arrayAppend( lines, '    $completion = Join-Path $env:MVM_HOME "completions/$tool.ps1"' );
+        arrayAppend( lines, '    if (Test-Path -LiteralPath $completion) { . $completion }' );
+        arrayAppend( lines, '}' );
     } else {
         arrayAppend( lines, 'export MVM_HOME="${MVM_HOME:-$HOME/.mvm}"' );
         arrayAppend( lines, 'case ":$PATH:" in' );
@@ -1095,10 +1138,18 @@ function getShellInitScript( shellName ) {
         arrayAppend( lines, 'esac' );
         if ( shellName == "bash" ) {
             arrayAppend( lines, 'if [ -n "${BASH_VERSION:-}" ] && [ -r "$MVM_HOME/completions/mvm.bash" ]; then . "$MVM_HOME/completions/mvm.bash"; fi' );
+            arrayAppend( lines, 'for __mvm_tool in mx-module install-matchbox; do' );
+            arrayAppend( lines, '    if [ -n "${BASH_VERSION:-}" ] && [ -r "$MVM_HOME/completions/$__mvm_tool.bash" ]; then . "$MVM_HOME/completions/$__mvm_tool.bash"; fi' );
+            arrayAppend( lines, 'done' );
+            arrayAppend( lines, 'unset __mvm_tool' );
         } else if ( shellName == "zsh" ) {
             arrayAppend( lines, 'if [ -n "${ZSH_VERSION:-}" ]; then' );
             arrayAppend( lines, '    if ! command -v compdef >/dev/null 2>&1; then autoload -U +X compinit && compinit -u; fi' );
             arrayAppend( lines, '    [ -r "$MVM_HOME/completions/mvm.zsh" ] && . "$MVM_HOME/completions/mvm.zsh"' );
+            arrayAppend( lines, '    for __mvm_tool in mx-module install-matchbox; do' );
+            arrayAppend( lines, '        [ -r "$MVM_HOME/completions/$__mvm_tool.zsh" ] && . "$MVM_HOME/completions/$__mvm_tool.zsh"' );
+            arrayAppend( lines, '    done' );
+            arrayAppend( lines, '    unset __mvm_tool' );
             arrayAppend( lines, 'fi' );
         }
     }

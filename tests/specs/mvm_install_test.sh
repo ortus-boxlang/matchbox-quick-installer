@@ -58,6 +58,12 @@ case "\$url" in
     */mvm-*) cp "$STUB" "\$output" ;;
     */mx-module-*) cp "$SANDBOX/mx-stub" "\$output" ;;
     */install.sh) cp "$PROJECT_ROOT/install/install.sh" "\$output" ;;
+    */completion-*)
+        file="\${url##*/completion-}"
+        shell_dir="\${file##*.}"
+        [ "\$shell_dir" = ps1 ] && shell_dir=powershell
+        cp "$PROJECT_ROOT/src/completions/\$shell_dir/\$file" "\$output"
+        ;;
     *) echo "unexpected download: \$url" >&2; exit 1 ;;
 esac
 EOF
