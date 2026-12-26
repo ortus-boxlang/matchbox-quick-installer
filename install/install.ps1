@@ -48,17 +48,17 @@ function Show-Help {
 foreach ($argument in $args) {
     switch -Regex ($argument) {
         '^(-h|--help|-Help)$' { Show-Help; exit 0 }
-        '^(--system|-System)$' { $mode = "system" }
-        '^(--user|-User)$' { $mode = "user" }
-        '^(--force|-Force)$' { $force = $true }
-        '^(--keep-existing|-KeepExisting)$' { $keepExisting = $true }
-        '^(--uninstall|-Uninstall)$' { $action = "uninstall" }
-        '^(--check-update|-CheckUpdate)$' { $action = "check" }
-        '^(--without-runtime|-WithoutRuntime)$' { $withRuntime = $false }
-        '^(--verbose|-Verbose)$' { $verbose = $true }
-        '^(-y|--yes|-Yes|--non-interactive|-NonInteractive)$' { $NON_INTERACTIVE = $true }
+        '^(--system|-System)$' { $mode = "system"; break }
+        '^(--user|-User)$' { $mode = "user"; break }
+        '^(--force|-Force)$' { $force = $true; break }
+        '^(--keep-existing|-KeepExisting)$' { $keepExisting = $true; break }
+        '^(--uninstall|-Uninstall)$' { $action = "uninstall"; break }
+        '^(--check-update|-CheckUpdate)$' { $action = "check"; break }
+        '^(--without-runtime|-WithoutRuntime)$' { $withRuntime = $false; break }
+        '^(--verbose|-Verbose)$' { $verbose = $true; break }
+        '^(-y|--yes|-Yes|--non-interactive|-NonInteractive)$' { $NON_INTERACTIVE = $true; break }
         '^-' { throw "Unknown option: $argument. Run install-matchbox --help." }
-        default { $targetVersion = $argument }
+        default { $targetVersion = $argument; break }
     }
 }
 

@@ -37,8 +37,10 @@ function Assert-Equal {
 
 function Assert-Contains {
     param([string]$Expected, [string]$Actual, [string]$Message)
-    if ($Actual -notlike "*$Expected*") {
-        throw "$Message. Expected to find: '$Expected'."
+    # A plain substring test: -like would read [version] in the expected text as a wildcard class.
+    if (-not $Actual.Contains($Expected)) {
+        $shown = if ($Actual.Length -gt 400) { $Actual.Substring(0, 400) + '...' } else { $Actual }
+        throw "$Message. Expected to find: '$Expected'. Got: $shown"
     }
 }
 
