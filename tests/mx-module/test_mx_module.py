@@ -43,7 +43,7 @@ class MxModuleTests(unittest.TestCase):
         self.env = dict(os.environ, MATCHBOX_HOME=str(self.home), MX_FORGEBOX_API=self.api, NO_COLOR="1")
 
     def mx(self, *arguments, cwd=None, env=None):
-        return subprocess.run([MX, *arguments], cwd=cwd or self.work, env=env or self.env, capture_output=True, text=True)
+        return subprocess.run([MX, *arguments], cwd=cwd or self.work, env=env or self.env, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
     def test_install_nested_dependency_and_launchers(self):
         result = self.mx("install", "tool-app@1.0.0")
@@ -64,7 +64,7 @@ class MxModuleTests(unittest.TestCase):
         stub = self.sandbox / "matchbox-stub"
         stub.write_text('#!/bin/sh\necho "stub $@"\n')
         stub.chmod(0o755)
-        ran = subprocess.run([str(launcher), "a", "b"], env=dict(self.env, MATCHBOX_BINARY=str(stub)), capture_output=True, text=True)
+        ran = subprocess.run([str(launcher), "a", "b"], env=dict(self.env, MATCHBOX_BINARY=str(stub)), capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(ran.stdout.strip(), "stub module:toolapp a b")
 
     def test_list_outdated_update_and_remove(self):
