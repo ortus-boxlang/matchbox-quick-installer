@@ -24,10 +24,16 @@ class MxModuleTests(unittest.TestCase):
         cls.sandbox = pathlib.Path(tempfile.mkdtemp(prefix="mx-module-test-"))
         port_file = cls.sandbox / "port"
         cls.server = subprocess.Popen([sys.executable, str(ROOT / "tests/mx-module/fake_forgebox.py"), str(port_file)])
-        for _ in range(50):
+        # A loaded CI runner can take several seconds to start Python, so wait for the port generously and say what went wrong.
+        for _ in range(300):
             if port_file.exists() and port_file.read_text():
                 break
+            if cls.server.poll() is not None:
+                raise RuntimeError("the fake ForgeBox server exited with status %s before it listened" % cls.server.returncode)
             time.sleep(0.1)
+        else:
+            cls.server.terminate()
+            raise RuntimeError("the fake ForgeBox server did not write its port within 30 seconds")
         cls.api = "http://127.0.0.1:%s/api/v1" % port_file.read_text()
 
     @classmethod
