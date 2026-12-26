@@ -73,8 +73,9 @@ class MxModuleTests(unittest.TestCase):
         self.assertIn("tool-app (1.0.0)", listing)
         self.assertIn("helper-lib (2.0.0)", listing)
         self.assertIn("tool-app: 1.0.0 -> 1.1.0", self.mx("outdated").stdout)
-        self.assertEqual(self.mx("update").returncode, 0)
-        self.assertIn("tool-app (1.1.0)", self.mx("list").stdout)
+        updated = self.mx("update")
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        self.assertIn("tool-app (1.1.0)", self.mx("list").stdout, updated.stdout + updated.stderr)
         # 1.1.0 no longer declares extra-tool: the update removed the old launcher.
         self.assertFalse((self.home / "bin" / "extra-tool").exists())
         self.assertTrue((self.home / "bin" / ("toolapp.cmd" if WINDOWS else "toolapp")).exists())

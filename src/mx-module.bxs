@@ -558,7 +558,7 @@ function findOutdated( modulesDir, parentFolder="", depth=0 ) {
         var name = listLast( entry, "/\" );
         var installed = moduleVersion( entry );
         var latest = ( forgebox( "/entry/" & name & "/latest" ).data ?: {} ).version ?: "";
-        arrayAppend( rows, { name: name, installed: installed, latest: latest, folder: entry, depth: depth, outdated: len( latest ) && latest != installed } );
+        arrayAppend( rows, { name: name, installed: installed, latest: latest, folder: entry, parent: base, depth: depth, outdated: len( latest ) && latest != installed } );
         // arrayAppend( array, other, true ) is not available in older MatchBox compilers.
         for ( var nested in findOutdated( modulesDir, entry & "/modules", depth + 1 ) ) arrayAppend( rows, nested );
     }
@@ -606,8 +606,7 @@ function updateModules( names, modulesDir, local, scope ) {
     var count = 0;
     for ( var row in outdated ) {
         if ( arrayLen( wanted ) && !arrayFind( wanted, row.name ) ) continue;
-        var parent = getDirectoryFromPath( row.folder );
-        installModule( row.name & "@" & row.latest, left( parent, len( parent ) - 1 ), local, [], row.depth > 0 );
+        installModule( row.name & "@" & row.latest, row.parent, local, [], row.depth > 0 );
         count++;
     }
     for ( var name in wanted ) {
