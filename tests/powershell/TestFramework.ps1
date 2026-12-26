@@ -46,7 +46,9 @@ function Assert-Contains {
 
 function Complete-TestSuite {
     Write-Host "$($script:TestPassed) passed, $($script:TestFailed) failed"
+    # Always set the exit code: after a passing suite, $LASTEXITCODE still holds the last failing command a test ran on purpose.
     if ($script:TestFailed -gt 0) {
         exit 1
     }
+    exit 0
 }
