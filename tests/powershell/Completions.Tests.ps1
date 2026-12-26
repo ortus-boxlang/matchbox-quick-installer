@@ -78,7 +78,7 @@ Invoke-Test 'the mx-module completer answers for commands, flags and installed m
 . '$($completionFiles[0].Replace("'", "''"))'
 (TabExpansion2 'mx-module re' 12).CompletionMatches.CompletionText -join ','
 (TabExpansion2 'mx-module remove bx-a' 21).CompletionMatches.CompletionText -join ','
-(TabExpansion2 'mx-module remove --' 19).CompletionMatches.CompletionText -join ','
+(TabExpansion2 'mx-module remove --fo' 21).CompletionMatches.CompletionText -join ','
 "@
         $lines = @(& $hostExe -NoProfile -Command $script)
         Assert-Contains 'remove' ($lines[0]) 'completes the remove command'
