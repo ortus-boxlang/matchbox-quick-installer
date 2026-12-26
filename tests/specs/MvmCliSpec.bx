@@ -531,7 +531,11 @@ class extends="testbox.system.BaseSpec" {
                 var execution = runMvm( [ "exec", "--version" ] );
                 var windowsPlatform = getsystemsetting( "OS", "" ).lCase().contains( "windows" );
                 var matchbox = windowsPlatform
-                    ? systemExecute( name="cmd", arguments=[ "/c", "matchbox --version" ], timeout=30 )
+                    ? systemExecute(
+                        name="cmd",
+                        arguments=[ "/c", replace( variables.mvmHome & "/bin/matchbox.cmd", "/", "\", "all" ) & " --version" ],
+                        timeout=30
+                    )
                     : systemExecute(
                         name="/bin/sh",
                         arguments=[ "-c", 'PATH="' & variables.mvmHome & '/bin:$PATH" matchbox --version' ],
