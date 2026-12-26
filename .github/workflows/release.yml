@@ -62,10 +62,12 @@ jobs:
           version: 1.16.0
           with-commandbox: true
 
+      # MatchBox 0.13.0 loads BOXLANG_HOME/modules and cannot parse bx-cli, which setup-boxlang installs.
+      # The snapshot does not load them. Return to "latest" once a release has that change.
       - name: Set up MatchBox
         uses: ortus-boxlang/setup-matchbox@main
         with:
-          version: latest
+          version: snapshot
 
       - name: Install TestBox
         run: box install
@@ -88,8 +90,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # MVM's native binary is glibc-linked, so the smoke suite targets glibc distros.
-        distro: [debian, ubuntu, fedora, arch]
+        # MVM's native binary is glibc-linked: the Alpine run skips the specs that need the binaries and
+        # checks that the installer refuses musl.
+        distro: [debian, ubuntu, fedora, arch, alpine]
     steps:
       - uses: actions/checkout@v4
 
@@ -156,7 +159,7 @@ jobs:
         with:
           version: latest
 
-      - name: Build MVM
+      - name: Build MVM and mx-module
         shell: bash
         env:
           MVM_PLATFORM: ${{ matrix.platform }}
@@ -171,14 +174,27 @@ jobs:
               MVM_EXE=.exe
           fi
           mkdir -p release-assets
-          MVM_OUTPUT="build/mvm-$MVM_PLATFORM$MVM_EXE" \
-          MVM_VERSION="$MVM_VERSION" \
-          MVM_COMMIT="$GITHUB_SHA" \
-          MVM_BUILT_ON="$(date -u +'%Y-%m-%dT%H:%M:%SZ')" \
-          MATCHBOX_BIN="$MATCHBOX_BIN" \
-          ./build.sh
-          cp "build/mvm-$MVM_PLATFORM$MVM_EXE" "release-assets/mvm-$MVM_PLATFORM$MVM_EXE"
-          "release-assets/mvm-$MVM_PLATFORM$MVM_EXE" version
+          BUILT_ON="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          for PROGRAM in mvm mx-module; do
+            PROGRAM="$PROGRAM" \
+            MVM_OUTPUT="build/$PROGRAM-$MVM_PLATFORM$MVM_EXE" \
+            MVM_VERSION="$MVM_VERSION" \
+            MVM_COMMIT="$GITHUB_SHA" \
+            MVM_BUILT_ON="$BUILT_ON" \
+            MATCHBOX_BIN="$MATCHBOX_BIN" \
+            ./build.sh
+            cp "build/$PROGRAM-$MVM_PLATFORM$MVM_EXE" "release-assets/$PROGRAM-$MVM_PLATFORM$MVM_EXE"
+            "release-assets/$PROGRAM-$MVM_PLATFORM$MVM_EXE" version
+          done
+          # Completion scripts are the same on every platform: publish them once, as completion-<tool>.<shell>.
+          if [[ "$MVM_PLATFORM" == "linux-x64" ]]; then
+            for shell_dir in bash zsh fish powershell; do
+              for file in src/completions/$shell_dir/*; do
+                name="$(basename "$file")"
+                cp "$file" "release-assets/completion-$name"
+              done
+            done
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

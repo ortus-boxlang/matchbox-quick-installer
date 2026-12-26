@@ -25,13 +25,20 @@ if [[ -z "${MVM_VERSION:-}" ]]; then
 fi
 MVM_COMMIT="${MVM_COMMIT:-$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)}"
 MVM_BUILT_ON="${MVM_BUILT_ON:-$(date -u +'%Y-%m-%dT%H:%M:%SZ')}"
-OUTPUT="$ROOT/${MVM_OUTPUT:-build/mvm}"
-SOURCE="$ROOT/build/mvm.bxs"
+# PROGRAM picks what to build: mvm (default) or mx-module. Both carry the same version.
+PROGRAM="${PROGRAM:-mvm}"
+case "$PROGRAM" in
+    mvm) PREFIX=MVM ;;
+    mx-module) PREFIX=MX ;;
+    *) echo "Unknown PROGRAM: $PROGRAM (use mvm or mx-module)" >&2; exit 1 ;;
+esac
+OUTPUT="$ROOT/${MVM_OUTPUT:-build/$PROGRAM}"
+SOURCE="$ROOT/build/$PROGRAM.bxs"
 mkdir -p "$(dirname "$OUTPUT")"
 sed \
-    -e "s|^MVM_VERSION = .*;|MVM_VERSION = \"$MVM_VERSION\";|" \
-    -e "s|^MVM_COMMIT = .*;|MVM_COMMIT = \"$MVM_COMMIT\";|" \
-    -e "s|^MVM_BUILT_ON = .*;|MVM_BUILT_ON = \"$MVM_BUILT_ON\";|" \
-    "$ROOT/src/mvm.bxs" > "$SOURCE"
+    -e "s|^${PREFIX}_VERSION = .*;|${PREFIX}_VERSION = \"$MVM_VERSION\";|" \
+    -e "s|^${PREFIX}_COMMIT = .*;|${PREFIX}_COMMIT = \"$MVM_COMMIT\";|" \
+    -e "s|^${PREFIX}_BUILT_ON = .*;|${PREFIX}_BUILT_ON = \"$MVM_BUILT_ON\";|" \
+    "$ROOT/src/$PROGRAM.bxs" > "$SOURCE"
 "$MATCHBOX_BIN" --target native --output "$OUTPUT" "$SOURCE"
 if [[ "$OUTPUT" != *.exe ]]; then chmod +x "$OUTPUT"; fi

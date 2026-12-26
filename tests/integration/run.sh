@@ -32,7 +32,15 @@ if [[ -z "$MATCHBOX_BIN" ]]; then
 fi
 export MATCHBOX_BIN
 MVM_BINARY="$ROOT/build/mvm$MVM_EXE"
+# The sources must be valid BoxLang on the JVM too, not only what MatchBox accepts. The BoxLang that CI pins has no
+# `check` command, so this only runs where it exists.
+if "${BOX_LANG_BIN:-boxlang}" check --help 2>/dev/null | grep -q "BoxLang Check"; then
+    "${BOX_LANG_BIN:-boxlang}" check --source ./src
+else
+    echo "boxlang check is not available in this BoxLang; skipping the syntax check of src/"
+fi
 MVM_OUTPUT="build/mvm$MVM_EXE" ./build.sh
+PROGRAM=mx-module MVM_OUTPUT="build/mx-module$MVM_EXE" ./build.sh
 
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [[ -z "$PYTHON_BIN" ]]; then
@@ -43,6 +51,7 @@ if [[ -z "$PYTHON_BIN" ]]; then
     exit 1
 fi
 "$PYTHON_BIN" tests/integration/test_release_install.py
+MX_MODULE_BIN="$ROOT/build/mx-module$MVM_EXE" "$PYTHON_BIN" tests/mx-module/test_mx_module.py
 
 rm -rf "$REPORT_DIR"
 if [[ -f "$ROOT/testbox/run" ]]; then

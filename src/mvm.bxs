@@ -57,6 +57,19 @@ function githubJson( url, failFast=true, timeout=30 ) {
 }
 
 /**
+ * Wrap text in an ANSI color when the output is a terminal.
+ *
+ * @param code ANSI SGR code.
+ * @param text Text to wrap.
+ *
+ * @return Colored or plain text.
+ */
+function paint( code, text ) {
+    if ( !cliIsTerminal() || len( getsystemsetting( "NO_COLOR", "" ) ) ) return text;
+    return chr( 27 ) & "[" & code & "m" & text & chr( 27 ) & "[0m";
+}
+
+/**
  * Detect whether MVM is running on Windows.
  *
  * @return True on Windows.
@@ -826,12 +839,88 @@ function updateMvmExecutable( release, failFast=true ) {
 }
 
 /**
- * CLI handler for mvm update.
+ * Install or refresh the mx-module executable next to mvm from a release.
+ *
+ * @param release GitHub release struct.
+ * @param failFast Whether to exit immediately on failure.
+ *
+ * @return True when mx-module is present afterwards.
+ */
+function updateMxModule( release, failFast=true ) {
+    var binDirectory = MVM_HOME & "/bin";
+    var binaryPath = binDirectory & "/mx-module" & ( isWindows() ? ".exe" : "" );
+    var assetUrl = findReleaseAsset( release, getPlatformAssetName( "mx-module" ) );
+    if ( !len( assetUrl ) ) {
+        println( "This release has no mx-module binary for this platform." );
+        return fileExists( binaryPath );
+    }
+    if ( !directoryExists( MVM_CACHE ) ) directoryCreate( MVM_CACHE, true );
+    var downloadPath = MVM_CACHE & "/mx-module-" & createUUID() & ".download";
+    println( "Downloading mx-module..." );
+    var response = {};
+    try {
+        response = jsonDeserialize( http({ url: assetUrl, path: downloadPath, timeout: 180 }).get() );
+    } catch ( any e ) {
+        if ( fileExists( downloadPath ) ) fileDelete( downloadPath );
+        return updateFailure( e.message, failFast );
+    }
+    if ( response.status != 200 || !fileExists( downloadPath ) || fileInfo( downloadPath ).size == 0 ) {
+        if ( fileExists( downloadPath ) ) fileDelete( downloadPath );
+        return updateFailure( "mx-module download failed (HTTP " & response.status & ").", failFast );
+    }
+    if ( !directoryExists( binDirectory ) ) directoryCreate( binDirectory, true );
+    if ( !isWindows() ) fileSetExecutable( downloadPath );
+    if ( fileExists( binaryPath ) ) fileDelete( binaryPath );
+    fileMove( downloadPath, binaryPath );
+    println( "Updated mx-module." );
+    return true;
+}
+
+/**
+ * Refresh the completion scripts for mx-module and install-matchbox from a release.
+ *
+ * @param release GitHub release struct.
+ *
+ * @return Number of files written.
+ */
+function updateCompletionFiles( release ) {
+    var directory = MVM_HOME & "/completions";
+    var extensions = isWindows() ? [ "ps1" ] : [ "bash", "zsh", "fish" ];
+    var written = 0;
+    if ( !directoryExists( directory ) ) directoryCreate( directory, true );
+    for ( var tool in [ "mx-module", "install-matchbox" ] ) {
+        for ( var extension in extensions ) {
+            var assetUrl = findReleaseAsset( release, "completion-" & tool & "." & extension );
+            if ( !len( assetUrl ) ) continue;
+            var downloadPath = MVM_CACHE & "/completion-" & createUUID() & ".download";
+            try {
+                var response = jsonDeserialize( http({ url: assetUrl, path: downloadPath, timeout: 60 }).get() );
+                if ( response.status == 200 && fileExists( downloadPath ) && fileInfo( downloadPath ).size > 0 ) {
+                    var target = directory & "/" & tool & "." & extension;
+                    if ( fileExists( target ) ) fileDelete( target );
+                    fileMove( downloadPath, target );
+                    written++;
+                }
+            } catch ( any e ) {
+                println( "Could not refresh " & tool & "." & extension & ": " & e.message );
+            }
+            if ( fileExists( downloadPath ) ) fileDelete( downloadPath );
+        }
+    }
+    if ( written ) println( "Updated " & written & " completion file" & ( written == 1 ? "" : "s" ) & "." );
+    return written;
+}
+
+/**
+ * CLI handler for mvm update: refreshes mvm and mx-module.
  *
  * @return Nothing.
  */
 function updateMvmCommand() {
-    updateMvmExecutable( getLatestMvmRelease() );
+    var release = getLatestMvmRelease();
+    updateMvmExecutable( release );
+    updateMxModule( release );
+    updateCompletionFiles( release );
 }
 
 /**
@@ -1020,6 +1109,9 @@ function getShellInitScript( shellName ) {
         arrayAppend( lines, '    set -gx PATH "$MATCHBOX_HOME/bin" $PATH' );
         arrayAppend( lines, 'end' );
         arrayAppend( lines, 'test -s "$MVM_HOME/completions/mvm.fish"; and source "$MVM_HOME/completions/mvm.fish"' );
+        arrayAppend( lines, 'for __mvm_tool in mx-module install-matchbox' );
+        arrayAppend( lines, '    test -s "$MVM_HOME/completions/$__mvm_tool.fish"; and source "$MVM_HOME/completions/$__mvm_tool.fish"' );
+        arrayAppend( lines, 'end' );
     } else if ( shellName == "powershell" ) {
         arrayAppend( lines, "if (-not $env:MVM_HOME) { $env:MVM_HOME = Join-Path $HOME '.mvm' }" );
         arrayAppend( lines, "$mvmBin = Join-Path $env:MVM_HOME 'bin'" );
@@ -1028,6 +1120,10 @@ function getShellInitScript( shellName ) {
         arrayAppend( lines, "if (-not $env:MATCHBOX_HOME) { $env:MATCHBOX_HOME = Join-Path $HOME '.matchbox' }" );
         arrayAppend( lines, "$matchboxBin = Join-Path $env:MATCHBOX_HOME 'bin'" );
         arrayAppend( lines, 'if ($pathEntries -notcontains $matchboxBin) { $env:Path = "$matchboxBin$([IO.Path]::PathSeparator)$env:Path" }' );
+        arrayAppend( lines, 'foreach ($tool in "mx-module", "install-matchbox") {' );
+        arrayAppend( lines, '    $completion = Join-Path $env:MVM_HOME "completions/$tool.ps1"' );
+        arrayAppend( lines, '    if (Test-Path -LiteralPath $completion) { . $completion }' );
+        arrayAppend( lines, '}' );
     } else {
         arrayAppend( lines, 'export MVM_HOME="${MVM_HOME:-$HOME/.mvm}"' );
         arrayAppend( lines, 'case ":$PATH:" in' );
@@ -1042,10 +1138,18 @@ function getShellInitScript( shellName ) {
         arrayAppend( lines, 'esac' );
         if ( shellName == "bash" ) {
             arrayAppend( lines, 'if [ -n "${BASH_VERSION:-}" ] && [ -r "$MVM_HOME/completions/mvm.bash" ]; then . "$MVM_HOME/completions/mvm.bash"; fi' );
+            arrayAppend( lines, 'for __mvm_tool in mx-module install-matchbox; do' );
+            arrayAppend( lines, '    if [ -n "${BASH_VERSION:-}" ] && [ -r "$MVM_HOME/completions/$__mvm_tool.bash" ]; then . "$MVM_HOME/completions/$__mvm_tool.bash"; fi' );
+            arrayAppend( lines, 'done' );
+            arrayAppend( lines, 'unset __mvm_tool' );
         } else if ( shellName == "zsh" ) {
             arrayAppend( lines, 'if [ -n "${ZSH_VERSION:-}" ]; then' );
             arrayAppend( lines, '    if ! command -v compdef >/dev/null 2>&1; then autoload -U +X compinit && compinit -u; fi' );
             arrayAppend( lines, '    [ -r "$MVM_HOME/completions/mvm.zsh" ] && . "$MVM_HOME/completions/mvm.zsh"' );
+            arrayAppend( lines, '    for __mvm_tool in mx-module install-matchbox; do' );
+            arrayAppend( lines, '        [ -r "$MVM_HOME/completions/$__mvm_tool.zsh" ] && . "$MVM_HOME/completions/$__mvm_tool.zsh"' );
+            arrayAppend( lines, '    done' );
+            arrayAppend( lines, '    unset __mvm_tool' );
             arrayAppend( lines, 'fi' );
         }
     }
@@ -1280,11 +1384,16 @@ function doctor( fixShellInitialization=false ) {
         pathEntry = trim( pathEntry );
         if ( windows ) pathEntry = replace( pathEntry, char( 92 ), "/", "all" ).lCase();
         if ( pathEntry == expectedBin ) binOnPath = true;
+        // A system install links mvm into a shared folder such as /usr/local/bin instead.
+        if ( len( pathEntry ) && fileExists( pathEntry & "/mvm" & ( windows ? ".exe" : "" ) ) ) binOnPath = true;
     }
 
     println( "MVM version: " & MVM_VERSION );
     println( "MVM_HOME: " & MVM_HOME );
     println( "MATCHBOX_HOME: " & MATCHBOX_HOME );
+    var mxPath = binDirectory & "/mx-module" & ( windows ? ".exe" : "" );
+    if ( fileExists( mxPath ) ) println( "mx-module is installed at " & mxPath & "." );
+    else println( "mx-module is missing. Run 'mvm update' to install it." );
     if ( !binOnPath ) {
         println( "MVM bin directory is not on PATH: " & binDirectory );
         cliexit( 1 );
@@ -1574,12 +1683,15 @@ function showCompletion( shellName ) {
  * @return Nothing.
  */
 function showHelp() {
-    println( "📦 MatchBox Version Manager (MVM) v" & MVM_VERSION );
+    println( paint( "1;36", "📦 MatchBox Version Manager (MVM) v" & MVM_VERSION ) );
+    println( paint( "2", "Install, switch and run MatchBox (RUST) versions. https://matchbox.boxlang.io" ) );
     println( "" );
-    println( "USAGE: mvm <command> [arguments]" );
+    println( paint( "1", "USAGE" ) );
+    println( "  mvm <command> [arguments]" );
     println( "" );
+    println( paint( "1", "COMMANDS" ) );
     println( "  install <version>     Install a MatchBox version" );
-    println( "  update                Update the MVM executable" );
+    println( "  update                Update MVM and mx-module" );
     println( "  use [version]         Activate a version or read .mvmrc" );
     println( "  local [version]       Set or show the current directory's .mvmrc" );
     println( "  current               Show the active MatchBox version" );
@@ -1597,7 +1709,13 @@ function showHelp() {
     println( "" );
     println( "  install <version> --force  Reinstall an existing version" );
     println( "" );
-    println( "MVM_HOME defaults to ~/.mvm" );
+    println( paint( "1", "MODULES" ) );
+    println( "  mx-module install <module>   Install a module from ForgeBox (see: mx-module help)" );
+    println( "  matchbox module:<name> args  Run a module's main()" );
+    println( "" );
+    println( paint( "1", "ENVIRONMENT" ) );
+    println( "  MVM_HOME defaults to ~/.mvm; MATCHBOX_HOME defaults to ~/.matchbox" );
+    println( "  install-matchbox [version] [--system]  Install MatchBox for your user or system wide" );
 }
 
 var cli = cligetargs();

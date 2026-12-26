@@ -1,0 +1,750 @@
+/**
+ * MX-MODULE: the MatchBox module manager. It installs and manages BoxLang modules from ForgeBox,
+ * the way bx-module does for BoxLang on the JVM, and exposes a module's box.json executables as commands.
+ *
+ * Modules go to MATCHBOX_HOME/modules (or ./boxlang_modules with --local), launchers to MATCHBOX_HOME/bin
+ * (or ./boxlang_modules/.bin). This is a MatchBox native program: it needs no other tool.
+ */
+MX_VERSION = "1.0.0-snapshot";
+MX_COMMIT = "unknown";
+MX_BUILT_ON = "unknown";
+MX_FORGEBOX_API = getsystemsetting( "MX_FORGEBOX_API", "https://forgebox.io/api/v1" );
+MX_COMMANDS = "install remove list outdated update version help";
+
+/**
+ * Detect whether mx-module is running on Windows.
+ *
+ * @return True on Windows.
+ */
+function isWindows() {
+    return getsystemsetting( "OS", "" ).lCase() contains "windows";
+}
+
+/**
+ * Return the user's home folder.
+ *
+ * @return Home folder path.
+ */
+function userHome() {
+    return getsystemsetting( "HOME", getsystemsetting( "USERPROFILE", "~" ) );
+}
+
+/**
+ * Return the MatchBox runtime home, MATCHBOX_HOME or ~/.matchbox.
+ *
+ * @return Runtime home path.
+ */
+function matchboxHome() {
+    var home = getsystemsetting( "MATCHBOX_HOME", "" );
+    return len( home ) ? home : userHome() & "/.matchbox";
+}
+
+/**
+ * Return the folder modules are installed in for the chosen scope.
+ *
+ * @param local True for ./boxlang_modules.
+ *
+ * @return Modules folder path.
+ */
+function modulesHome( local ) {
+    return local ? "boxlang_modules" : matchboxHome() & "/modules";
+}
+
+/**
+ * Return the folder launcher scripts are written to for the chosen scope.
+ *
+ * @param local True for ./boxlang_modules/.bin.
+ *
+ * @return Launcher folder path.
+ */
+function launcherHome( local ) {
+    return local ? "boxlang_modules/.bin" : matchboxHome() & "/bin";
+}
+
+/**
+ * Wrap text in an ANSI color when the output is a terminal.
+ *
+ * @param code ANSI SGR code.
+ * @param text Text to wrap.
+ *
+ * @return Colored or plain text.
+ */
+function paint( code, text ) {
+    if ( !cliIsTerminal() || len( getsystemsetting( "NO_COLOR", "" ) ) ) return text;
+    return chr( 27 ) & "[" & code & "m" & text & chr( 27 ) & "[0m";
+}
+
+function say( text ) {
+    println( text );
+}
+
+function good( text ) {
+    println( paint( "32", text ) );
+}
+
+function note( text ) {
+    println( paint( "33", text ) );
+}
+
+function step( text ) {
+    println( paint( "36", text ) );
+}
+
+/**
+ * Print an error and stop with exit code 1.
+ *
+ * @param text Message to print.
+ */
+function fail( text ) {
+    println( paint( "31", "❌ Error: " & text ) );
+    cliExit( 1 );
+}
+
+/**
+ * Perform a GET request and return its status and body.
+ *
+ * @param url URL to request.
+ * @param timeout Timeout in seconds.
+ *
+ * @return Struct with status and body, or status 0 when the request could not be made.
+ */
+function httpGet( url, timeout=30 ) {
+    try {
+        var raw = http({ url: url, headers: { "User-Agent": "MX-MODULE" }, timeout: timeout }).get();
+        var response = isStruct( raw ) ? raw : jsonDeserialize( raw );
+        return { status: response.status ?: 0, body: response.body ?: "" };
+    } catch ( any e ) {
+        return { status: 0, body: e.message };
+    }
+}
+
+/**
+ * Perform a ForgeBox API request and return the decoded JSON.
+ *
+ * @param path API path after /api/v1.
+ *
+ * @return Decoded response struct, or an empty struct when ForgeBox could not be reached or has no such entry.
+ */
+function forgebox( path ) {
+    var response = httpGet( MX_FORGEBOX_API & path );
+    if ( response.status != 200 ) return {};
+    try {
+        var decoded = jsonDeserialize( response.body );
+        return isStruct( decoded ) && !( decoded.error ?: false ) ? decoded : {};
+    } catch ( any e ) {
+        return {};
+    }
+}
+
+/**
+ * Read and decode a JSON file.
+ *
+ * @param path File path.
+ *
+ * @return Decoded struct, or an empty struct when the file is missing or invalid.
+ */
+function readJson( path ) {
+    if ( !fileExists( path ) ) return {};
+    try {
+        var decoded = jsonDeserialize( fileRead( path ) );
+        return isStruct( decoded ) ? decoded : {};
+    } catch ( any e ) {
+        return {};
+    }
+}
+
+/**
+ * Return the version a module folder declares in its box.json.
+ *
+ * @param moduleFolder Module folder path.
+ *
+ * @return Version, or "unknown".
+ */
+function moduleVersion( moduleFolder ) {
+    var version = readJson( moduleFolder & "/box.json" ).version ?: "";
+    return len( version ) ? version : "unknown";
+}
+
+/**
+ * Split an install argument such as bx-orm@2.5.0 into slug and version.
+ *
+ * @param input Install argument.
+ *
+ * @return Struct with name (lower case) and version (empty when none was given).
+ */
+function parseSpec( input ) {
+    var at = find( "@", input );
+    return {
+        name: lCase( trim( at ? left( input, at - 1 ) : input ) ),
+        version: trim( at ? mid( input, at + 1, len( input ) ) : "" )
+    };
+}
+
+/**
+ * Turn the installed or requested version names into the download URL ForgeBox serves them from.
+ *
+ * @param name Module slug.
+ * @param version Version, or empty for the latest.
+ * @param downloadURL downloadURL value of the ForgeBox entry.
+ *
+ * @return Download URL.
+ */
+function resolveDownloadUrl( name, version, downloadURL ) {
+    if ( len( downloadURL ) && downloadURL != "forgeboxStorage" ) return downloadURL;
+    if ( downloadURL == "forgeboxStorage" ) {
+        var storage = forgebox( "/storage/" & name & ( len( version ) ? "/" & version : "" ) );
+        var secure = storage.data ?: "";
+        if ( !len( secure ) ) fail( "Could not get a secure download URL for " & name & " from ForgeBox" );
+        return secure;
+    }
+    return "https://downloads.ortussolutions.com/ortussolutions/boxlang-modules/" & name & "/" & version & "/" & name & "-" & version & ".zip";
+}
+
+/**
+ * Ask ForgeBox which version and download URL a module spec resolves to.
+ *
+ * @param name Module slug.
+ * @param requested Requested version: empty for the latest, "be" for the newest of any kind, "snapshot", or an exact version.
+ *
+ * @return Struct with version and url.
+ */
+function resolveVersion( name, requested ) {
+    var version = "";
+    var downloadURL = "";
+    if ( !len( requested ) ) {
+        var entry = forgebox( "/entry/" & name & "/latest" );
+        if ( !structKeyExists( entry, "data" ) || !len( entry.data.version ?: "" ) ) fail( "Module '" & name & "' not found in ForgeBox" );
+        version = entry.data.version;
+        downloadURL = entry.data.downloadURL ?: "";
+        return { version: version, url: resolveDownloadUrl( name, "", downloadURL ) };
+    }
+    if ( requested == "be" || requested == "snapshot" ) {
+        var versions = forgebox( "/entry/" & name & "/versions" );
+        if ( !structKeyExists( versions, "data" ) || !arrayLen( versions.data ) ) fail( "No versions found for module '" & name & "' in ForgeBox" );
+        if ( requested == "be" ) {
+            version = versions.data[ 1 ].version;
+        } else {
+            for ( var candidate in versions.data ) {
+                if ( candidate.version contains "-snapshot" ) {
+                    version = candidate.version;
+                    break;
+                }
+            }
+            if ( !len( version ) ) fail( "No snapshot versions found for module '" & name & "' in ForgeBox" );
+        }
+    } else {
+        version = requested;
+    }
+    var detail = forgebox( "/entry/" & name & "/versions/" & version );
+    downloadURL = structKeyExists( detail, "data" ) ? ( detail.data.downloadURL ?: "" ) : "";
+    return { version: version, url: resolveDownloadUrl( name, version, downloadURL ) };
+}
+
+/**
+ * Return the launchers a module's box.json declares: boxlang.executable and the keys of boxlang.executables.
+ *
+ * @param box Decoded box.json.
+ *
+ * @return Array of launcher names.
+ */
+function launcherNames( box ) {
+    var names = [];
+    var settings = box.boxlang ?: {};
+    if ( len( settings.executable ?: "" ) ) arrayAppend( names, settings.executable );
+    if ( isStruct( settings.executables ?: "" ) ) {
+        for ( var key in structKeyArray( settings.executables ) ) arrayAppend( names, key );
+    }
+    return names;
+}
+
+/**
+ * Find the matchbox binary a launcher should call: MATCHBOX_BINARY, else matchbox on the PATH, else the bare name.
+ *
+ * @return Path to matchbox, or "matchbox".
+ */
+function resolveMatchboxBinary() {
+    var chosen = getsystemsetting( "MATCHBOX_BINARY", "" );
+    if ( len( chosen ) ) return chosen;
+    var executable = isWindows() ? "matchbox.exe" : "matchbox";
+    var separator = isWindows() ? ";" : ":";
+    for ( var folder in listToArray( getsystemsetting( "PATH", "" ), separator ) ) {
+        if ( len( folder ) && fileExists( folder & "/" & executable ) ) return folder & "/" & executable;
+    }
+    return "matchbox";
+}
+
+/**
+ * Quote text for a POSIX shell single-quoted string.
+ *
+ * @param text Text to quote.
+ *
+ * @return Quoted text.
+ */
+function shellQuote( text ) {
+    return "'" & replace( text, "'", "'\''", "all" ) & "'";
+}
+
+/**
+ * Write the launcher that runs a module as a command.
+ *
+ * @param folder Launcher folder.
+ * @param moduleName Name the module is registered under.
+ * @param command Launcher file name.
+ */
+function writeLauncher( folder, moduleName, command ) {
+    if ( !directoryExists( folder ) ) directoryCreate( folder, true );
+    var matchbox = resolveMatchboxBinary();
+    step( "🔧 Creating executable script: " & command );
+    if ( isWindows() ) {
+        fileWrite( folder & "/" & command & ".cmd", "@echo off" & chr( 13 ) & chr( 10 ) &
+            "if defined MATCHBOX_BINARY ( ""%MATCHBOX_BINARY%"" module:" & moduleName & " %* ) else ( """ & matchbox & """ module:" & moduleName & " %* )" & chr( 13 ) & chr( 10 ) );
+        return;
+    }
+    var lines = [
+        chr( 35 ) & "!/bin/sh",
+        "if [ -z ""${MATCHBOX_PROCESS_PATH:-}"" ]; then",
+        "	MATCHBOX_PROCESS_PATH=""$0""",
+        "	case ""$MATCHBOX_PROCESS_PATH"" in",
+        "		*/*) ;;",
+        "		*) MATCHBOX_PROCESS_PATH=""$(command -v -- ""$MATCHBOX_PROCESS_PATH"" 2>/dev/null || printf %s ""$MATCHBOX_PROCESS_PATH"")"" ;;",
+        "	esac",
+        "fi",
+        "export MATCHBOX_PROCESS_PATH",
+        "if [ -n ""${MATCHBOX_BINARY:-}"" ]; then",
+        "	exec ""$MATCHBOX_BINARY"" module:" & moduleName & " ""$@""",
+        "fi",
+        "if [ -x " & shellQuote( matchbox ) & " ]; then",
+        "	exec " & shellQuote( matchbox ) & " module:" & moduleName & " ""$@""",
+        "fi",
+        "exec matchbox module:" & moduleName & " ""$@"""
+    ];
+    var path = folder & "/" & command;
+    fileWrite( path, arrayToList( lines, chr( 10 ) ) & chr( 10 ) );
+    fileSetAccessMode( path, "755" );
+}
+
+/**
+ * Remove the launchers a module's box.json declared.
+ *
+ * @param folder Launcher folder.
+ * @param names Launcher names.
+ */
+function removeLaunchers( folder, names ) {
+    for ( var command in names ) {
+        for ( var path in [ folder & "/" & command, folder & "/" & command & ".cmd" ] ) {
+            if ( fileExists( path ) ) {
+                fileDelete( path );
+                note( "🗑️  Removed launcher " & command );
+            }
+        }
+    }
+}
+
+/**
+ * Read the manifest of installed modules in a modules folder.
+ *
+ * @param home Modules folder.
+ *
+ * @return Manifest struct with a dependencies struct.
+ */
+function readManifest( home ) {
+    var manifest = readJson( home & "/box.json" );
+    if ( !isStruct( manifest.dependencies ?: "" ) ) manifest.dependencies = {};
+    return manifest;
+}
+
+/**
+ * Add or remove a module in the manifest of installed modules.
+ *
+ * @param home Modules folder.
+ * @param name Module name.
+ * @param version Version to record, or empty to remove the entry.
+ */
+function updateManifest( home, name, version ) {
+    var manifest = readManifest( home );
+    if ( len( version ) ) {
+        manifest.dependencies[ name ] = version;
+    } else {
+        structDelete( manifest.dependencies, name );
+    }
+    fileWrite( home & "/box.json", jsonSerialize( manifest, true ) );
+}
+
+/**
+ * Install one module, then its box.json dependencies as nested modules.
+ *
+ * @param input Module spec, name or name@version.
+ * @param modulesDir Folder to install into.
+ * @param local True for a project-local install.
+ * @param visited Module names already being installed up the dependency chain.
+ * @param nested True when the module is a dependency of another module (no manifest entry, no launchers).
+ *
+ * @return True when the module was installed.
+ */
+function installModule( input, modulesDir, local, visited=[], nested=false ) {
+    var spec = parseSpec( input );
+    if ( !len( spec.name ) ) fail( "You must specify a module to install. Usage: mx-module install <module>[@<version>] [--local]" );
+    var resolved = resolveVersion( spec.name, spec.version );
+    var destination = modulesDir & "/" & spec.name;
+    if ( directoryExists( destination ) ) {
+        note( "⚠️  Module '" & spec.name & "' is already installed at " & destination );
+        note( "🔄 Proceeding with installation (will overwrite existing)..." );
+        if ( !nested ) removeLaunchers( launcherHome( local ), launcherNames( readJson( destination & "/box.json" ) ) );
+        directoryDelete( destination, true );
+    }
+    good( "📦 Installing MatchBox module: " & spec.name & "@" & resolved.version );
+    say( "📍 Destination: " & destination );
+    if ( !directoryExists( modulesDir ) ) directoryCreate( modulesDir, true );
+
+    var archive = getTempDirectory() & "/mx-" & spec.name & "-" & createUUID() & ".zip";
+    try {
+        step( "⬇️  Downloading..." );
+        var downloaded = http({ url: resolved.url, path: archive, timeout: 180 }).get();
+        var status = isStruct( downloaded ) ? ( downloaded.status ?: 0 ) : ( jsonDeserialize( downloaded ).status ?: 0 );
+        if ( status != 200 || !fileExists( archive ) || !fileInfo( archive ).size ) {
+            fail( "Download failed (HTTP " & status & ") from " & resolved.url );
+        }
+        step( "📊 Recording installation with ForgeBox..." );
+        var recorded = httpGet( MX_FORGEBOX_API & "/install/" & spec.name & "/" & resolved.version );
+        if ( recorded.status != 200 ) note( "⚠️  Warning: could not record the installation with ForgeBox, continuing..." );
+        step( "📦 Extracting module..." );
+        directoryCreate( destination, true );
+        extract( "zip", archive, destination );
+    } finally {
+        if ( fileExists( archive ) ) fileDelete( archive );
+    }
+    if ( !arrayLen( directoryList( destination ) ) ) fail( "Module extraction failed: the destination folder is empty" );
+
+    var box = readJson( destination & "/box.json" );
+    var registered = len( ( box.boxlang ?: {} ).moduleName ?: "" ) ? box.boxlang.moduleName : spec.name;
+    if ( !nested ) {
+        for ( var command in launcherNames( box ) ) {
+            var executables = ( box.boxlang ?: {} ).executables ?: "";
+            if ( isStruct( executables ) && structKeyExists( executables, command ) ) {
+                if ( !directoryExists( launcherHome( local ) ) ) directoryCreate( launcherHome( local ), true );
+                fileWrite( launcherHome( local ) & "/" & command, executables[ command ] & chr( 10 ) );
+                fileSetAccessMode( launcherHome( local ) & "/" & command, "755" );
+                step( "🔧 Creating executable script: " & command );
+            } else {
+                writeLauncher( launcherHome( local ), registered, command );
+            }
+        }
+        updateManifest( modulesDir, spec.name, resolved.version );
+    }
+    var chain = duplicate( visited );
+    arrayAppend( chain, spec.name );
+    installDependencies( destination, local, chain );
+    good( "✅ Module '" & spec.name & "' installed successfully!" );
+    return true;
+}
+
+/**
+ * Install the ForgeBox dependencies a module declares as modules nested inside its own modules folder.
+ *
+ * @param moduleFolder Installed module folder.
+ * @param local True for a project-local install.
+ * @param visited Module names being installed up the chain.
+ */
+function installDependencies( moduleFolder, local, visited ) {
+    var dependencies = readJson( moduleFolder & "/box.json" ).dependencies ?: {};
+    if ( !isStruct( dependencies ) || !structCount( dependencies ) ) return;
+    var count = structCount( dependencies );
+    step( "🔗 Found " & count & " module dependenc" & ( count == 1 ? "y" : "ies" ) & ", installing..." );
+    for ( var name in structKeyArray( dependencies ) ) {
+        var version = dependencies[ name ];
+        var slug = lCase( name );
+        if ( arrayFindNoCase( visited, slug ) ) {
+            note( "⚠️  Skipping circular dependency: " & name );
+            continue;
+        }
+        if ( name contains ":" || reFindNoCase( "^(maven:|https?://|git\+|file:)", version ) ) {
+            note( "⚠️  Skipping non-ForgeBox dependency '" & name & "': not a plain module slug" );
+            continue;
+        }
+        var wanted = ( !len( version ) || version == "*" ) ? slug : slug & "@" & version;
+        good( "📦 Installing dependency: " & wanted );
+        if ( directoryExists( moduleFolder & "/modules/" & slug ) ) note( "⚠️  '" & slug & "' is already nested here; it will be replaced" );
+        try {
+            installModule( wanted, moduleFolder & "/modules", local, visited, true );
+        } catch ( any e ) {
+            note( "⚠️  Warning: failed to install dependency '" & wanted & "' (" & e.message & "), continuing..." );
+        }
+    }
+}
+
+/**
+ * Remove an installed module and its launchers.
+ *
+ * @param name Module name.
+ * @param modulesDir Modules folder.
+ * @param local True for a project-local install.
+ * @param force Skip the confirmation prompt.
+ */
+function removeModule( name, modulesDir, local, force ) {
+    name = lCase( trim( name ) );
+    if ( !len( name ) ) fail( "You must specify a module to remove" );
+    var folder = modulesDir & "/" & name;
+    if ( !directoryExists( folder ) ) {
+        note( "📭 Module '" & name & "' is not installed at " & folder );
+        return;
+    }
+    note( "🔍 Found module: " & name & " (" & moduleVersion( folder ) & ") at " & folder );
+    if ( !force ) {
+        if ( !cliIsTerminal() ) fail( "Confirmation needed: pass --force to remove without a prompt" );
+        var answer = lCase( trim( cliRead( paint( "31", "⚠️  Are you sure you want to remove this module? [y/N]: " ) ) ) );
+        if ( answer != "y" && answer != "yes" ) {
+            note( "❌ Module removal cancelled" );
+            return;
+        }
+    }
+    var launchers = launcherNames( readJson( folder & "/box.json" ) );
+    step( "🗑️  Removing module " & name & "..." );
+    directoryDelete( folder, true );
+    removeLaunchers( launcherHome( local ), launchers );
+    updateManifest( modulesDir, name, "" );
+    good( "✅ Module '" & name & "' removed successfully!" );
+}
+
+/**
+ * Print the modules nested in a modules folder, indented by depth.
+ *
+ * @param folder Nested modules folder.
+ * @param depth Nesting depth.
+ */
+function printNested( folder, depth ) {
+    if ( !directoryExists( folder ) ) return;
+    for ( var entry in directoryList( folder, false, "path" ) ) {
+        if ( !directoryExists( entry ) ) continue;
+        say( repeatString( "  ", depth ) & "↳ " & listLast( entry, "/\" ) & " (" & moduleVersion( entry ) & ")" );
+        printNested( entry & "/modules", depth + 1 );
+    }
+}
+
+/**
+ * List the installed modules and their nested dependencies.
+ *
+ * @param modulesDir Modules folder.
+ * @param scope Description of the scope for the heading.
+ */
+function listModules( modulesDir, scope ) {
+    note( "📋 Installed MatchBox Modules (" & scope & "):" );
+    if ( !directoryExists( modulesDir ) ) {
+        note( "📂 No modules folder found at " & modulesDir );
+        return;
+    }
+    var found = 0;
+    for ( var entry in directoryList( modulesDir, false, "path" ) ) {
+        if ( !directoryExists( entry ) || left( listLast( entry, "/\" ), 1 ) == "." ) continue;
+        found++;
+        say( "✓ " & listLast( entry, "/\" ) & " (" & moduleVersion( entry ) & ")" );
+        printNested( entry & "/modules", 1 );
+    }
+    if ( !found ) note( "📭 No modules installed" );
+}
+
+/**
+ * Compare installed modules with ForgeBox and return the outdated ones.
+ *
+ * @param modulesDir Modules folder.
+ *
+ * @return Array of structs with name, installed, latest and the folder.
+ */
+function findOutdated( modulesDir, parentFolder="", depth=0 ) {
+    var rows = [];
+    var base = len( parentFolder ) ? parentFolder : modulesDir;
+    if ( !directoryExists( base ) ) return rows;
+    for ( var entry in directoryList( base, false, "path" ) ) {
+        if ( !directoryExists( entry ) || left( listLast( entry, "/\" ), 1 ) == "." ) continue;
+        var name = listLast( entry, "/\" );
+        var installed = moduleVersion( entry );
+        var latest = ( forgebox( "/entry/" & name & "/latest" ).data ?: {} ).version ?: "";
+        arrayAppend( rows, { name: name, installed: installed, latest: latest, folder: entry, parent: base, depth: depth, outdated: len( latest ) && latest != installed } );
+        // arrayAppend( array, other, true ) is not available in older MatchBox compilers.
+        for ( var nested in findOutdated( modulesDir, entry & "/modules", depth + 1 ) ) arrayAppend( rows, nested );
+    }
+    return rows;
+}
+
+/**
+ * Print the outdated report.
+ *
+ * @param modulesDir Modules folder.
+ *
+ * @return Array of outdated rows.
+ */
+function reportOutdated( modulesDir, scope ) {
+    note( "🔎 Checking installed modules against ForgeBox (" & scope & ")..." );
+    var rows = findOutdated( modulesDir );
+    var outdated = [];
+    for ( var row in rows ) {
+        var indent = repeatString( "  ", row.depth );
+        if ( !len( row.latest ) ) {
+            say( indent & "❔ " & row.name & " (" & row.installed & "): not found in ForgeBox" );
+        } else if ( row.outdated ) {
+            note( indent & "⬆️  " & row.name & ": " & row.installed & " -> " & row.latest );
+            arrayAppend( outdated, row );
+        } else {
+            good( indent & "✓ " & row.name & " (" & row.installed & ") is up to date" );
+        }
+    }
+    if ( !arrayLen( rows ) ) note( "📭 No modules installed" );
+    return outdated;
+}
+
+/**
+ * Update modules: only the named ones, or every outdated module when none are named.
+ *
+ * @param names Module names to update.
+ * @param modulesDir Modules folder.
+ * @param local True for a project-local install.
+ * @param scope Description of the scope.
+ */
+function updateModules( names, modulesDir, local, scope ) {
+    var outdated = reportOutdated( modulesDir, scope );
+    var wanted = [];
+    for ( var name in names ) arrayAppend( wanted, lCase( trim( name ) ) );
+    var count = 0;
+    for ( var row in outdated ) {
+        if ( arrayLen( wanted ) && !arrayFind( wanted, row.name ) ) continue;
+        installModule( row.name & "@" & row.latest, row.parent, local, [], row.depth > 0 );
+        count++;
+    }
+    for ( var name in wanted ) {
+        var known = false;
+        for ( var row in outdated ) if ( row.name == name ) known = true;
+        if ( !known && !directoryExists( modulesDir & "/" & name ) ) note( "⚠️  '" & name & "' is not installed" );
+    }
+    if ( count ) good( "✅ Updated " & count & " module" & ( count == 1 ? "" : "s" ) ); else say( "Nothing to update." );
+}
+
+/**
+ * Print the command overview.
+ */
+function showHelp() {
+    good( "📦 MatchBox Module Manager (mx-module) v" & MX_VERSION );
+    note( "Install, remove, list, and update MatchBox modules from ForgeBox." );
+    say( "" );
+    say( "USAGE: mx-module <command> [arguments] [options]" );
+    say( "" );
+    say( "  install [<module>[@<version>] ...]  Install module(s), or the dependencies of ./box.json when none are given" );
+    say( "  remove <module> [<module> ...]      Remove module(s)" );
+    say( "  list                                Show installed modules, including nested dependencies" );
+    say( "  outdated                            Check installed modules against ForgeBox" );
+    say( "  update [<module> ...]               Update outdated modules (all when none are named)" );
+    say( "  version                             Show the mx-module version" );
+    say( "" );
+    say( "OPTIONS:" );
+    say( "  --local     Use ./boxlang_modules instead of MATCHBOX_HOME/modules" );
+    say( "  --force     Skip the confirmation prompt (remove)" );
+    say( "" );
+    say( "VERSIONS: 1.2.3 | be (newest of any kind) | snapshot | none for the latest" );
+    say( "" );
+    say( "EXAMPLES:" );
+    say( "  mx-module install bx-strings" );
+    say( "  mx-module install bx-strings@1.0.0 bx-ai --local" );
+    say( "  mx-module install                 " & chr( 35 ) & " install ./box.json dependencies" );
+    say( "  mx-module remove bx-strings --force" );
+    say( "" );
+    say( "MATCHBOX_HOME defaults to ~/.matchbox. Launchers call MATCHBOX_BINARY, else matchbox." );
+}
+
+/**
+ * Split comma separated and repeated module arguments into one array.
+ *
+ * @param positionals Positional arguments after the command.
+ *
+ * @return Array of module specs.
+ */
+function moduleList( positionals ) {
+    var modules = [];
+    for ( var value in positionals ) {
+        for ( var piece in listToArray( value, "," ) ) if ( len( trim( piece ) ) ) arrayAppend( modules, trim( piece ) );
+    }
+    return modules;
+}
+
+/**
+ * Install the named modules, or the dependencies of ./box.json when none are named.
+ *
+ * @param requested Module specs from the command line.
+ * @param modulesDir Folder to install into.
+ * @param local True for a project-local install.
+ */
+function runInstall( requested, modulesDir, local ) {
+    if ( !arrayLen( requested ) ) {
+        if ( !fileExists( "box.json" ) ) fail( "No modules given and no ./box.json to read dependencies from" );
+        var wanted = readJson( "box.json" ).dependencies ?: {};
+        for ( var name in structKeyArray( wanted ) ) {
+            var version = wanted[ name ];
+            arrayAppend( requested, ( !len( version ) || version == "*" ) ? name : name & "@" & version );
+        }
+        if ( !arrayLen( requested ) ) note( "📭 ./box.json has no dependencies to install" );
+    }
+    for ( var spec in requested ) installModule( spec, modulesDir, local );
+}
+
+/**
+ * Remove the named modules.
+ *
+ * @param targets Module names from the command line.
+ * @param modulesDir Modules folder.
+ * @param local True for a project-local install.
+ * @param force Skip the confirmation prompt.
+ */
+function runRemove( targets, modulesDir, local, force ) {
+    if ( !arrayLen( targets ) ) fail( "You must specify a module to remove. Usage: mx-module remove <module> [--force] [--local]" );
+    for ( var target in targets ) removeModule( target, modulesDir, local, force );
+}
+
+/**
+ * Run one command line. Each command is a function: the top level of a script keeps no locals of its own,
+ * because older MatchBox compilers mix up the locals of different switch cases.
+ *
+ * @param cli Parsed command line from cliGetArgs().
+ */
+function runCommand( cli ) {
+    var args = cli.positionals;
+    var command = arrayLen( args ) ? lCase( trim( args[ 1 ] ) ) : "";
+    var rest = arrayLen( args ) > 1 ? arraySlice( args, 2 ) : [];
+    var local = cli.options.keyExists( "local" ) && cli.options.local;
+    var force = cli.options.keyExists( "force" ) && cli.options.force;
+    var modulesDir = modulesHome( local );
+    var scope = local ? "local ./boxlang_modules" : "global " & modulesDir;
+    switch ( command ) {
+        case "":
+        case "help":
+        case "--help":
+        case "-h":
+            showHelp();
+            break;
+        case "version":
+        case "--version":
+        case "-v":
+            say( "mx-module version: " & MX_VERSION );
+            say( "Commit: " & MX_COMMIT );
+            say( "Built on: " & MX_BUILT_ON );
+            break;
+        case "install":
+            runInstall( moduleList( rest ), modulesDir, local );
+            break;
+        case "remove":
+        case "uninstall":
+            runRemove( moduleList( rest ), modulesDir, local, force );
+            break;
+        case "list":
+        case "ls":
+            listModules( modulesDir, scope );
+            break;
+        case "outdated":
+            reportOutdated( modulesDir, scope );
+            break;
+        case "update":
+            updateModules( moduleList( rest ), modulesDir, local, scope );
+            break;
+        default:
+            note( "💡 Commands: " & replace( MX_COMMANDS, " ", ", ", "all" ) );
+            fail( "Unknown command: " & command & ". Run 'mx-module help' for usage." );
+    }
+}
+
+runCommand( cliGetArgs() );
