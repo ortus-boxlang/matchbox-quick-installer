@@ -83,7 +83,7 @@ Invoke-Test 'the mx-module completer answers for commands, flags and installed m
         $lines = @(& $hostExe -NoProfile -Command $script)
         Assert-Contains 'remove' ($lines[0]) 'completes the remove command'
         Assert-Contains 'bx-alpha' ($lines[1]) 'completes an installed module'
-        Assert-Contains '--force' ($lines[2]) 'completes --force for remove'
+        Assert-Contains '--force' ($lines[2]) ("completes --force for remove (completer answered: $($lines -join ' | '))")
     }
     finally {
         Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue
