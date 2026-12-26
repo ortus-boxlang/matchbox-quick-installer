@@ -26,8 +26,18 @@ $profileContents = if ($profileExisted) { Get-Content -LiteralPath $profilePath 
 
 function Invoke-Installer {
     param([string[]]$Arguments)
-    $output = (& $hostExe -NoProfile -ExecutionPolicy Bypass -File $installer @Arguments 2>&1 | Out-String)
-    return @{ Output = $output; ExitCode = $LASTEXITCODE }
+    # Under 'Stop', Windows PowerShell turns the installer's stderr into a terminating error here, so run with 'Continue'
+    # and read stderr lines as text.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = (& $hostExe -NoProfile -ExecutionPolicy Bypass -File $installer @Arguments 2>&1 | ForEach-Object { "$_" } | Out-String)
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previous
+    }
+    return @{ Output = $output; ExitCode = $exitCode }
 }
 
 try {
