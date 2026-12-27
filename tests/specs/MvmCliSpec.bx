@@ -164,8 +164,10 @@ class extends="testbox.system.BaseSpec" {
                     "echo $@ >> $MVM_CURL_LOG" & newline &
                     "while [ $## -gt 0 ]; do" & newline &
                     "  if [ $1 = -o ]; then shift; output=$1; fi" & newline &
+                    "  case $1 in http*) url=$1 ;; esac" & newline &
                     "  shift" & newline &
                     "done" & newline &
+                    "case $url in *.sha-256) (sha256sum $MVM_BIN 2>/dev/null || shasum -a 256 $MVM_BIN) | cut -d' ' -f1 > $output; exit 0 ;; esac" & newline &
                     "cp $MVM_BIN $output" & newline
                 );
                 fileWrite( unameScript,
