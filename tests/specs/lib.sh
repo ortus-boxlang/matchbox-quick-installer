@@ -127,6 +127,16 @@ while [ \$# -gt 0 ]; do
 done
 printf '%s\n' "\$url" >>"$DOWNLOADS"
 case "\$url" in
+    *.sha-256)
+        # The checksum file of an asset: the hash of what the fake curl serves for that asset.
+        [ -z "\${CURL_NO_CHECKSUMS:-}" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+        asset="\$output.asset"
+        "\$0" -fsSL "\${url%.sha-256}" -o "\$asset" || exit \$?
+        hash="\$( (sha256sum "\$asset" 2>/dev/null || shasum -a 256 "\$asset") | cut -d' ' -f1)"
+        rm -f "\$asset"
+        [ -z "\${CURL_BAD_CHECKSUM:-}" ] || hash=0000000000000000000000000000000000000000000000000000000000000000
+        printf '%s  %s\\n' "\$hash" "\${url%.sha-256}" >"\$output"
+        ;;
     *api.github.com*releases/latest*) printf '{"tag_name": "v%s"}' "\${MATCHBOX_LATEST:-9.9.9}" >"\$output" ;;
     */mvm-*) [ -z "\${CURL_FAIL_MVM:-}" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }; cp "$MVM_STUB" "\$output" ;;
     */mx-module-*) cp "$SANDBOX/mx-stub" "\$output" ;;

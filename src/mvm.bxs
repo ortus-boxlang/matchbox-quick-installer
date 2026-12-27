@@ -514,6 +514,43 @@ function downloadChecksum( path, assetName ) {
 }
 
 /**
+ * Check a download against the "<asset>.sha-256" file published next to it, as bvm does. A release without that file is
+ * a note, not a failure.
+ *
+ * @param release GitHub release struct.
+ * @param path Downloaded file.
+ * @param assetName Release asset file name.
+ *
+ * @return Empty when the file is verified or no checksum is published, otherwise the error to report.
+ */
+function verifyAssetChecksum( release, path, assetName ) {
+    var sidecarUrl = findReleaseAsset( release, assetName & ".sha-256" );
+    if ( !len( sidecarUrl ) ) {
+        println( "No SHA-256 checksum is published for " & assetName & ", skipping the check." );
+        return "";
+    }
+    var sidecarPath = path & ".sha-256";
+    var expected = "";
+    try {
+        var response = jsonDeserialize( http({ url: sidecarUrl, path: sidecarPath, timeout: 30 }).get() );
+        if ( response.status == 200 && fileExists( sidecarPath ) ) expected = lCase( left( trim( fileRead( sidecarPath ) ), 64 ) );
+    } catch ( any e ) {
+        expected = "";
+    }
+    if ( fileExists( sidecarPath ) ) fileDelete( sidecarPath );
+    if ( !len( expected ) ) {
+        println( "Could not fetch the SHA-256 checksum for " & assetName & ", skipping the check." );
+        return "";
+    }
+    var actual = downloadChecksum( path, assetName );
+    if ( reFindNoCase( "^[0-9a-f]{64}$", expected ) != 1 || actual != expected ) {
+        return "SHA-256 checksum verification failed for " & assetName & ". Expected: " & expected & " Actual: " & actual;
+    }
+    println( "SHA-256 checksum verified for " & assetName );
+    return "";
+}
+
+/**
  * Download, verify, stage, and activate a MatchBox version.
  *
  * @param requestedVersion User-requested version.
@@ -827,6 +864,12 @@ function updateMvmExecutable( release, failFast=true ) {
         return updateFailure( "Download failed (HTTP " & response.status & ").", failFast );
     }
 
+    var checksumError = verifyAssetChecksum( release, downloadPath, getPlatformAssetName( "mvm" ) );
+    if ( len( checksumError ) ) {
+        if ( fileExists( downloadPath ) ) fileDelete( downloadPath );
+        return updateFailure( checksumError, failFast );
+    }
+
     var error = isWindows()
         ? scheduleMvmUpdateOnWindows( downloadPath, binDirectory )
         : replaceMvmOnUnix( downloadPath, binaryPath );
@@ -868,6 +911,11 @@ function updateMxModule( release, failFast=true ) {
         if ( fileExists( downloadPath ) ) fileDelete( downloadPath );
         return updateFailure( "mx-module download failed (HTTP " & response.status & ").", failFast );
     }
+    var checksumError = verifyAssetChecksum( release, downloadPath, getPlatformAssetName( "mx-module" ) );
+    if ( len( checksumError ) ) {
+        if ( fileExists( downloadPath ) ) fileDelete( downloadPath );
+        return updateFailure( checksumError, failFast );
+    }
     if ( !directoryExists( binDirectory ) ) directoryCreate( binDirectory, true );
     if ( !isWindows() ) fileSetExecutable( downloadPath );
     if ( fileExists( binaryPath ) ) fileDelete( binaryPath );
@@ -893,18 +941,27 @@ function updateCompletionFiles( release ) {
             var assetUrl = findReleaseAsset( release, "completion-" & tool & "." & extension );
             if ( !len( assetUrl ) ) continue;
             var downloadPath = MVM_CACHE & "/completion-" & createUUID() & ".download";
+            var checksumError = "";
             try {
                 var response = jsonDeserialize( http({ url: assetUrl, path: downloadPath, timeout: 60 }).get() );
                 if ( response.status == 200 && fileExists( downloadPath ) && fileInfo( downloadPath ).size > 0 ) {
-                    var target = directory & "/" & tool & "." & extension;
-                    if ( fileExists( target ) ) fileDelete( target );
-                    fileMove( downloadPath, target );
-                    written++;
+                    checksumError = verifyAssetChecksum( release, downloadPath, "completion-" & tool & "." & extension );
+                    if ( !len( checksumError ) ) {
+                        var target = directory & "/" & tool & "." & extension;
+                        if ( fileExists( target ) ) fileDelete( target );
+                        fileMove( downloadPath, target );
+                        written++;
+                    }
                 }
             } catch ( any e ) {
                 println( "Could not refresh " & tool & "." & extension & ": " & e.message );
             }
             if ( fileExists( downloadPath ) ) fileDelete( downloadPath );
+            // Outside the try, so the exit is not swallowed: a checksum mismatch stops mvm update.
+            if ( len( checksumError ) ) {
+                println( checksumError );
+                cliexit( 1 );
+            }
         }
     }
     if ( written ) println( "Updated " & written & " completion file" & ( written == 1 ? "" : "s" ) & "." );

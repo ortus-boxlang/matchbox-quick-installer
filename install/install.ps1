@@ -239,11 +239,38 @@ function Get-LatestRuntimeVersion {
     return ([string]$release.tag_name).TrimStart("v")
 }
 
+function Confirm-Checksum {
+    # Compare a download with <url>.sha-256, as bvm does. A mismatch removes the file and throws. A missing checksum
+    # file is a note.
+    param([string]$File, [string]$Url)
+    $name = Split-Path $Url -Leaf
+    $sidecar = "$File.sha-256"
+    try {
+        Invoke-WebRequest -Uri "$Url.sha-256" -OutFile $sidecar -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
+    } catch {
+        Write-Note "No SHA-256 checksum is published for $name, skipping the check"
+        return
+    }
+    try {
+        $expected = ((Get-Content -LiteralPath $sidecar -Raw).Trim() -split '\s+')[0].ToLower()
+        $actual = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLower()
+    } finally {
+        Remove-Item -LiteralPath $sidecar -Force -ErrorAction SilentlyContinue
+    }
+    if ($actual -ne $expected) {
+        Remove-Item -LiteralPath $File -Force -ErrorAction SilentlyContinue
+        throw "SHA-256 checksum verification failed for $name. Expected: $expected Actual: $actual"
+    }
+    Write-Info "SHA-256 checksum verified for $name"
+}
+
 function Save-Tool {
     param([string]$Name, [string]$Destination)
     $download = "$Destination.download"
+    $url = Get-ReleaseUrl "$Name-windows-$assetArchitecture.exe"
     try {
-        Invoke-WebRequest -Uri (Get-ReleaseUrl "$Name-windows-$assetArchitecture.exe") -OutFile $download -UseBasicParsing
+        Invoke-WebRequest -Uri $url -OutFile $download -UseBasicParsing
+        Confirm-Checksum $download $url
         Move-Item -Path $download -Destination $Destination -Force
     } finally {
         if (Test-Path $download) { Remove-Item $download -Force }
@@ -369,15 +396,25 @@ Write-Info "Installed MVM and mx-module to $installDir"
 $completionDir = Join-Path $mvmHome "completions"
 New-Item -ItemType Directory -Path $completionDir -Force | Out-Null
 $missingCompletions = 0
+$verify = $false
 foreach ($tool in @("mx-module", "install-matchbox")) {
     $localCompletion = if ($env:MATCHBOX_COMPLETIONS_DIR) { Join-Path $env:MATCHBOX_COMPLETIONS_DIR "$tool.ps1" } else { "" }
     try {
         if ($localCompletion -and (Test-Path -LiteralPath $localCompletion)) {
             Copy-Item -LiteralPath $localCompletion -Destination (Join-Path $completionDir "$tool.ps1") -Force
         } else {
-            Invoke-WebRequest -Uri (Get-ReleaseUrl "completion-$tool.ps1") -OutFile (Join-Path $completionDir "$tool.ps1") -UseBasicParsing
+            $completionUrl = Get-ReleaseUrl "completion-$tool.ps1"
+            $completionDownload = Join-Path $completionDir "$tool.ps1.download"
+            Invoke-WebRequest -Uri $completionUrl -OutFile $completionDownload -UseBasicParsing
+            # Outside the catch: a checksum mismatch stops the install instead of counting as a missing file.
+            $verify = $true
         }
-    } catch { $missingCompletions++ }
+    } catch { $missingCompletions++; continue }
+    if ($verify) {
+        Confirm-Checksum $completionDownload $completionUrl
+        Move-Item -LiteralPath $completionDownload -Destination (Join-Path $completionDir "$tool.ps1") -Force
+        $verify = $false
+    }
 }
 if ($missingCompletions -gt 0) { Write-Note "Could not download $missingCompletions completion file(s). Run mvm update to try again." }
 else { Write-Info "Installed completions for mx-module and install-matchbox" }

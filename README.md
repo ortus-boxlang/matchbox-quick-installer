@@ -139,6 +139,8 @@ Use `mvm install snapshot` and `mvm use snapshot` for the rolling development bu
 
 Downloads must have published `version.json` metadata and a matching SHA-256 checksum before they replace an installation. Historical releases without this metadata cannot be newly installed. Verification uses Linux `sha256sum`, macOS `shasum`, or Windows PowerShell `Get-FileHash`.
 
+The `mvm`, `mx-module` and completion files that `install-matchbox` and `mvm update` download are verified the way `bvm` verifies BoxLang: every release publishes an `<asset>.sha-256` file next to each asset, and a download whose SHA-256 differs is deleted and stops the install. A release that has no `.sha-256` file for an asset prints a note and continues.
+
 ## Build and test
 
 Build with an installed MatchBox compiler, or set `MATCHBOX_BIN` to its path:

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- SHA-256 verification of the `mvm`, `mx-module` and completion downloads in `install.sh`, `install.ps1` and `mvm update`, the way `bvm` does it. The release workflow publishes an `<asset>.sha-256` file for every asset. A mismatch deletes the download and stops the install; a release without the file prints a note and continues.
 - Completions for `mx-module` and `install-matchbox` in Bash, Zsh, Fish and PowerShell (`src/completions/`). The installers download them, the generated shell initialization loads them, `mvm update` refreshes them, and the release publishes them as `completion-<tool>.<shell>` assets.
 - Installer user experience: a spinner with elapsed time, a real download percentage, an installer log that is kept when a step fails, an existing-install menu (install over it, keep, uninstall), and `--verbose`.
 - A larger test suite: focused shell specs for the installer, completions, shell initialization, `mvm`, `mx-module` and the repository (`tests/specs/*_test.sh`, run in Docker on Debian, Ubuntu, Fedora, Arch and Alpine), and PowerShell suites for the Windows installer and completions.

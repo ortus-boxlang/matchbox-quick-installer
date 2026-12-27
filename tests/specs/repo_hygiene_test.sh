@@ -48,6 +48,10 @@ README="$(cat "$PROJECT_ROOT/README.md")"
 for word in install-matchbox mx-module --system completions https://matchbox.boxlang.io; do
     assert_contains "$word" "$README" "the README mentions $word"
 done
+assert_contains 'Write SHA-256 checksums' "$RELEASE" "the release workflow writes the checksum files"
+assert_contains '.sha-256' "$(cat "$PROJECT_ROOT/install/install.sh")" "install.sh verifies downloads against .sha-256 files"
+assert_contains 'Confirm-Checksum' "$(cat "$PROJECT_ROOT/install/install.ps1")" "install.ps1 verifies downloads"
+assert_contains 'verifyAssetChecksum' "$(cat "$PROJECT_ROOT/src/mvm.bxs")" "mvm verifies the assets it downloads"
 CHANGELOG="$(cat "$PROJECT_ROOT/changelog.md")"
 assert_contains 'install-matchbox' "$CHANGELOG" "the changelog mentions install-matchbox"
 assert_contains 'mx-module' "$CHANGELOG" "the changelog mentions mx-module"

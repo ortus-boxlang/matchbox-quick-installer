@@ -430,6 +430,38 @@ fetch() {
     fi
 }
 
+sha256_of() {
+    # sha256_of <file>: the SHA-256 of a file, from sha256sum or shasum. Prints nothing when neither exists.
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | cut -d' ' -f1
+    fi
+}
+
+verify_checksum() {
+    # verify_checksum <file> <asset-url>: compare the download with <asset-url>.sha-256, as bvm does.
+    # A mismatch removes the file and stops the install. A missing checksum file or hashing tool is a note.
+    local file="$1" url="$2" sidecar="$TEMP_DIR/$(basename "$1").sha-256" expected actual
+    if ! fetch "$url.sha-256" "$sidecar" 2>/dev/null; then
+        note "No SHA-256 checksum is published for $(basename "$url"), skipping the check"
+        return 0
+    fi
+    actual="$(sha256_of "$file")"
+    if [[ -z "$actual" ]]; then
+        note "No SHA-256 tool (sha256sum or shasum) found, skipping the check for $(basename "$url")"
+        return 0
+    fi
+    expected="$(cut -d' ' -f1 <"$sidecar" | tr -d '\r' | tr 'A-F' 'a-f')"
+    if [[ "$actual" != "$expected" ]]; then
+        printf '  %s×%s  SHA-256 checksum verification failed for %s\n' "$COLOR_ERROR" "$COLOR_RESET" "$(basename "$url")" >&2
+        printf '     Expected: %s\n     Actual:   %s\n' "$expected" "$actual" >&2
+        rm -f "$file" "$sidecar"
+        exit 1
+    fi
+    info "SHA-256 checksum verified for $(basename "$url")"
+}
+
 install_requirement() {
     # Installs one missing tool through the machine's package manager.
     local tool="$1" sudo_cmd=""
@@ -560,6 +592,7 @@ download_tools() {
     for tool in mvm mx-module; do
         asset="$tool-$PLATFORM-$ARCH"
         fetch_with_progress "Downloading $tool" "$(release_url "$asset")" "$TEMP_DIR/$tool"
+        verify_checksum "$TEMP_DIR/$tool" "$(release_url "$asset")"
         chmod +x "$TEMP_DIR/$tool"
         mv "$TEMP_DIR/$tool" "$MVM_HOME/bin/$tool"
     done
@@ -581,6 +614,7 @@ download_completions() {
         for ext in bash zsh fish; do
             asset="completion-$name.$ext"
             if fetch "$(release_url "$asset")" "$TEMP_DIR/$asset" 2>/dev/null; then
+                verify_checksum "$TEMP_DIR/$asset" "$(release_url "$asset")"
                 mv "$TEMP_DIR/$asset" "$MVM_HOME/completions/$name.$ext"
             else
                 missing=$((missing + 1))

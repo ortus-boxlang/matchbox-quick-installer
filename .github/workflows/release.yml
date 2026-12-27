@@ -229,6 +229,17 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      # One <asset>.sha-256 file per asset, in the "hash  name" format of sha256sum. The installers and mvm verify downloads
+      # against them.
+      - name: Write SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          for asset in *; do
+            case "$asset" in *.sha-256) continue ;; esac
+            sha256sum "$asset" >"$asset.sha-256"
+          done
+          ls -l
+
       - name: Update snapshot version tag
         if: env.SNAPSHOT == 'true'
         uses: rickstaa/action-create-tag@v1.7.2
