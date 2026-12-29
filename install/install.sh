@@ -439,24 +439,47 @@ sha256_of() {
     fi
 }
 
+http_status() {
+    # http_status <url> <output>: download a file and print the HTTP status, or 000 when there was no response.
+    local code=""
+    if command -v curl >/dev/null 2>&1; then
+        code="$(curl -sSL --retry 3 --retry-delay 2 -o "$2" -w '%{http_code}' "$1" 2>/dev/null || true)"
+    else
+        code="$(wget -q -S -O "$2" "$1" 2>&1 | awk '/^ *HTTP\//{c=$2} END{print c}' || true)"
+    fi
+    printf '%s' "${code:-000}"
+}
+
 verify_checksum() {
     # verify_checksum <file> <asset-url>: compare the download with <asset-url>.sha-256, as bvm does.
-    # A mismatch removes the file and stops the install. A missing checksum file or hashing tool is a note.
-    local file="$1" url="$2" sidecar="$TEMP_DIR/$(basename "$1").sha-256" expected actual
-    if ! fetch "$url.sha-256" "$sidecar" 2>/dev/null; then
-        note "No SHA-256 checksum is published for $(basename "$url"), skipping the check"
-        return 0
-    fi
+    # A mismatch removes the file and stops the install. Only a confirmed 404 means no checksum is published and is a
+    # note; a timeout or a server error stops the install too, so an unavailable checksum never disables the check.
+    local file="$1" url="$2" sidecar="$TEMP_DIR/$(basename "$1").sha-256" expected actual status
+    status="$(http_status "$url.sha-256" "$sidecar")"
+    case "$status" in
+        200) ;;
+        404)
+            rm -f "$sidecar"
+            note "No SHA-256 checksum is published for $(basename "$url"), skipping the check"
+            return 0
+            ;;
+        *)
+            rm -f "$file" "$sidecar"
+            die "Could not download the SHA-256 checksum for $(basename "$url") (HTTP $status). Nothing was installed, try again."
+            ;;
+    esac
     actual="$(sha256_of "$file")"
     if [[ -z "$actual" ]]; then
         note "No SHA-256 tool (sha256sum or shasum) found, skipping the check for $(basename "$url")"
+        rm -f "$sidecar"
         return 0
     fi
     expected="$(cut -d' ' -f1 <"$sidecar" | tr -d '\r' | tr 'A-F' 'a-f')"
+    rm -f "$sidecar"
     if [[ "$actual" != "$expected" ]]; then
         printf '  %s×%s  SHA-256 checksum verification failed for %s\n' "$COLOR_ERROR" "$COLOR_RESET" "$(basename "$url")" >&2
         printf '     Expected: %s\n     Actual:   %s\n' "$expected" "$actual" >&2
-        rm -f "$file" "$sidecar"
+        rm -f "$file"
         exit 1
     fi
     info "SHA-256 checksum verified for $(basename "$url")"
@@ -496,7 +519,8 @@ check_requirements() {
     fi
     info "curl or wget is available"
     if [[ "$PLATFORM" == linux ]]; then
-        if command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl; then
+        # ldd --version prints its identity but exits 1 on musl, so its exit status is ignored.
+        if command -v ldd >/dev/null 2>&1 && { ldd --version 2>&1 || true; } | grep -qi musl; then
             die "MatchBox binaries are built for glibc. This system uses musl (for example Alpine), which is not supported."
         fi
         info "glibc detected"
@@ -530,6 +554,14 @@ installed_runtime_version() {
     MVM_HOME="$MVM_HOME" "$matchbox" --version 2>/dev/null | sed -n 's/^[Mm]atch[Bb]ox version[: ]*//p' | head -n 1
 }
 
+runtime_runs_modules() {
+    # True when the installed runtime has module entry points (matchbox module:<name>), which mx-module's launchers use.
+    # Without grep -q, so grep reads all of the help text and pipefail has no closed pipe to report.
+    local matchbox="$MVM_HOME/bin/matchbox"
+    [[ -x "$matchbox" ]] || return 0
+    { MVM_HOME="$MVM_HOME" "$matchbox" --help 2>&1 || true; } | grep 'module:' >/dev/null
+}
+
 link_commands() {
     # System installs: small wrappers in /usr/local/bin that point MVM_HOME at the system folder.
     local command wrapper
@@ -542,12 +574,25 @@ link_commands() {
         } >"$wrapper"
         chmod 0755 "$wrapper"
     done
+    # The shared completion files live in the system folder, so they are made here, while the install is privileged.
+    mkdir -p "$MVM_HOME/completions"
+    local shell_name
+    for shell_name in bash zsh fish; do
+        MVM_HOME="$MVM_HOME" "$MVM_HOME/bin/mvm" completion "$shell_name" >"$MVM_HOME/completions/mvm.$shell_name" 2>/dev/null \
+            || rm -f "$MVM_HOME/completions/mvm.$shell_name"
+    done
     if [[ -d "$PROFILE_DIR" && -w "$PROFILE_DIR" ]]; then
-        cat >"$PROFILE_DIR/matchbox.sh" <<'EOF'
-# MatchBox: runtime home and the commands modules install
-export MATCHBOX_HOME="${MATCHBOX_HOME:-$HOME/.matchbox}"
-case ":$PATH:" in *":$MATCHBOX_HOME/bin:"*) ;; *) PATH="$MATCHBOX_HOME/bin:$PATH" ;; esac
+        cat >"$PROFILE_DIR/matchbox.sh" <<EOF
+# MatchBox: runtime home, the commands modules install, and Bash completions
+export MATCHBOX_HOME="\${MATCHBOX_HOME:-\$HOME/.matchbox}"
+case ":\$PATH:" in *":\$MATCHBOX_HOME/bin:"*) ;; *) PATH="\$MATCHBOX_HOME/bin:\$PATH" ;; esac
 export PATH
+if [ -n "\${BASH_VERSION:-}" ]; then
+    for __matchbox_completion in "$MVM_HOME/completions"/*.bash; do
+        [ -r "\$__matchbox_completion" ] && . "\$__matchbox_completion"
+    done
+    unset __matchbox_completion
+fi
 EOF
     fi
 }
@@ -599,7 +644,8 @@ download_tools() {
     info "Installed MVM and mx-module to $MVM_HOME/bin"
     # Keep this installer next to them, so `install-matchbox` works later.
     if [[ -f "${BASH_SOURCE[0]:-}" && "${BASH_SOURCE[0]}" != /dev/fd/* ]]; then
-        cp "${BASH_SOURCE[0]}" "$MVM_HOME/bin/install-matchbox"
+        # Running the saved copy again is the same file: nothing to copy.
+        if [[ ! "${BASH_SOURCE[0]}" -ef "$MVM_HOME/bin/install-matchbox" ]]; then cp "${BASH_SOURCE[0]}" "$MVM_HOME/bin/install-matchbox"; fi
     else
         fetch "$SCRIPT_URL" "$MVM_HOME/bin/install-matchbox" || note "Could not save install-matchbox next to MVM"
     fi
@@ -654,12 +700,16 @@ show_summary() {
     else
         info "MVM and mx-module installed ($MODE) at $MVM_HOME. Install MatchBox with: mvm install latest"
     fi
+    if [[ "$WITH_RUNTIME" == yes ]] && ! runtime_runs_modules; then
+        note "This MatchBox release cannot run module commands (matchbox module:<name>) yet, so the launchers mx-module installs will not work with it."
+        note "Install a build that can: install-matchbox snapshot"
+    fi
     if [[ "$MODE" == user ]]; then
         printf '\n  To use MatchBox in this terminal:\n'
         printf '    %s\n' "$(profile_source_hint)"
     else
-        printf '\n  Every user can run mvm, mx-module and matchbox. Each user can run mvm doctor --fix to\n'
-        printf '  add the module launcher folder to their shell.\n'
+        printf '\n  Every user can run mvm, mx-module and matchbox. Open a new login shell to get the module launcher\n'
+        printf '  folder on PATH and the Bash completions.\n'
     fi
     printf '\n  %sQuick start:%s\n' "$COLOR_BOLD" "$COLOR_RESET"
     printf '    matchbox --version\n    mx-module install <module>\n    mvm list-remote\n'

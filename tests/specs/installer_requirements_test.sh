@@ -55,7 +55,13 @@ while [ \$# -gt 0 ]; do
     esac
     shift
 done
-exec "$FAKE_BIN/curl" -o "\$output" "\$url"
+# Like wget -S: the response status goes to stderr.
+if "$FAKE_BIN/curl" -o "\$output" "\$url" >/dev/null; then
+    echo "  HTTP/1.1 200 OK" >&2
+else
+    echo "  HTTP/1.1 404 Not Found" >&2
+    exit 8
+fi
 WGET
 chmod +x "$MINIMAL/wget"
 OUT="$(run_minimal --user --yes --without-runtime)"
@@ -64,7 +70,8 @@ rm -rf "${MVM_HOME_DIR:?}"
 
 # musl systems are refused, before anything is downloaded.
 if [ "$(uname -s)" = Linux ]; then
-    printf '#!/bin/sh\necho "musl libc (x86_64)"\n' >"$FAKE_BIN/ldd"
+    # musl's ldd prints its identity and exits 1, which the installer must not mistake for "not musl".
+    printf '#!/bin/sh\necho "musl libc (x86_64)"\nexit 1\n' >"$FAKE_BIN/ldd"
     chmod +x "$FAKE_BIN/ldd"
     : >"$DOWNLOADS"
     if OUT="$(run_installer --user --yes)"; then fail "a musl system is refused"; else pass "a musl system is refused"; fi

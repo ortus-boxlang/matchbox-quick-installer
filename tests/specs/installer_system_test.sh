@@ -23,6 +23,11 @@ assert_file "$SANDBOX/profile.d/matchbox.sh" "a profile.d script adds the module
 assert_contains 'MATCHBOX_HOME' "$(cat "$SANDBOX/profile.d/matchbox.sh")" "the profile.d script sets MATCHBOX_HOME"
 assert_equals "matchbox version latest" "$("$SANDBOX/system-bin/matchbox" --version)" "the linked matchbox runs"
 assert_executable "$SANDBOX/system-mvm/bin/install-matchbox" "install-matchbox is kept for later"
+# The shared completion files are made during the privileged install, and the profile script loads them for every user.
+assert_file "$SANDBOX/system-mvm/completions/mvm.bash" "the mvm completion is created by the system install"
+assert_file "$SANDBOX/system-mvm/completions/mx-module.bash" "the mx-module completion is installed system wide"
+assert_contains "$SANDBOX/system-mvm/completions" "$(cat "$SANDBOX/profile.d/matchbox.sh")" "the profile.d script loads the shared completions"
+assert_not_contains 'mvm doctor --fix' "$OUT" "system users are not sent to a repair they cannot run"
 
 OUT="$(run_installer --system --uninstall --yes)"
 assert_contains 'Removed' "$OUT" "the uninstall reports the removal"

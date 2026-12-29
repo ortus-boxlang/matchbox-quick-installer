@@ -3,6 +3,7 @@
 
 Usage: MX_MODULE_BIN=build/mx-module python3 tests/mx-module/test_mx_module.py
 """
+import json
 import os
 import pathlib
 import subprocess
@@ -108,6 +109,47 @@ class MxModuleTests(unittest.TestCase):
         refused = self.mx("remove", "helper-lib")
         self.assertEqual(refused.returncode, 1)
         self.assertTrue((self.home / "modules" / "helper-lib").exists())
+
+    def test_path_like_names_are_refused(self):
+        bin_folder = self.home / "bin"
+        bin_folder.mkdir(parents=True)
+        (bin_folder / "important.txt").write_text("keep")
+        for arguments in (("remove", "../bin", "--force"), ("install", "../bin@1.0.0"), ("install", "helper-lib@../x"), ("remove", "a/b", "--force")):
+            refused = self.mx(*arguments)
+            self.assertNotEqual(refused.returncode, 0, "%s should be refused" % (arguments,))
+            self.assertIn("Invalid", refused.stdout, "%s: %s" % (arguments, refused.stdout))
+            self.assertTrue((bin_folder / "important.txt").is_file(), "%s deleted the bin folder" % (arguments,))
+
+    def test_unsafe_launcher_names_are_ignored(self):
+        result = self.mx("install", "evil")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ignoring launcher '../../escaped'", result.stdout)
+        self.assertEqual(list(self.sandbox.rglob("escaped*")), [], "a launcher was written outside the launcher folder")
+        self.assertTrue((self.home / "bin" / "fine").is_file(), "the safe launcher was not written")
+        self.assertEqual(self.mx("remove", "evil", "--force").returncode, 0)
+        self.assertEqual(list(self.sandbox.rglob("escaped*")), [])
+
+    def test_failed_update_keeps_the_installed_module(self):
+        self.assertEqual(self.mx("install", "flaky@1.0.0").returncode, 0)
+        launcher = self.home / "bin" / ("flaky.cmd" if WINDOWS else "flaky")
+        self.assertTrue(launcher.is_file())
+        failed = self.mx("update")
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        installed = json.loads((self.home / "modules" / "flaky" / "box.json").read_text())
+        self.assertEqual(installed["version"], "1.0.0", "the working module was replaced by a failed update")
+        self.assertTrue(launcher.is_file(), "the launcher of the working module was removed")
+        leftovers = [p.name for p in (self.home / "modules").iterdir() if p.name.startswith(".mx-")]
+        self.assertEqual(leftovers, [], "staging folders were left behind")
+
+    def test_a_newer_snapshot_is_not_downgraded(self):
+        folder = self.home / "modules" / "helper-lib"
+        folder.mkdir(parents=True)
+        (folder / "box.json").write_text(json.dumps({"name": "Helper", "slug": "helper-lib", "version": "3.0.0-snapshot"}))
+        report = self.mx("outdated").stdout
+        self.assertNotIn("->", report)
+        self.assertIn("helper-lib (3.0.0-snapshot) is up to date", report)
+        self.assertEqual(self.mx("update").returncode, 0)
+        self.assertEqual(json.loads((folder / "box.json").read_text())["version"], "3.0.0-snapshot")
 
 
 if __name__ == "__main__":

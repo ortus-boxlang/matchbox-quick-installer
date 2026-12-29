@@ -25,13 +25,13 @@ $profileExisted = Test-Path -LiteralPath $profilePath
 $profileContents = if ($profileExisted) { Get-Content -LiteralPath $profilePath -Raw } else { $null }
 
 function Invoke-Installer {
-    param([string[]]$Arguments)
+    param([string[]]$Arguments, [string]$Script = $installer)
     # Under 'Stop', Windows PowerShell turns the installer's stderr into a terminating error here, so run with 'Continue'
     # and read stderr lines as text.
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $output = (& $hostExe -NoProfile -ExecutionPolicy Bypass -File $installer @Arguments 2>&1 | ForEach-Object { "$_" } | Out-String)
+        $output = (& $hostExe -NoProfile -ExecutionPolicy Bypass -File $Script @Arguments 2>&1 | ForEach-Object { "$_" } | Out-String)
         $exitCode = $LASTEXITCODE
     }
     finally {
@@ -91,6 +91,14 @@ try {
         $null = Invoke-Installer @('--user', '--without-runtime', '--yes')
         $entries = @([Environment]::GetEnvironmentVariable('Path', [EnvironmentVariableTarget]::User) -split ';' | Where-Object { $_ -eq (Join-Path $mvmHome 'bin') })
         Assert-Equal 1 $entries.Count 'PATH entries for the install folder'
+    }
+
+    Invoke-Test 'the saved install-matchbox can reinstall over itself' {
+        if (-not $haveBuilds) { return }
+        # Running the saved copy makes it both the source and the destination of the copy that keeps the installer.
+        $result = Invoke-Installer @('--user', '--without-runtime', '--yes') (Join-Path $mvmHome 'bin/install-matchbox.ps1')
+        Assert-Equal 0 $result.ExitCode "saved installer exit code. Output: $($result.Output)"
+        Assert-Contains 'mx-module installed' $result.Output 'the reinstall finishes'
     }
 
     Invoke-Test '--system without an administrator PowerShell is refused' {

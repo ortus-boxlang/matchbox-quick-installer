@@ -19,8 +19,15 @@ MODULES = {
         "1.1.0": {"name": "Tool App", "slug": "tool-app", "version": "1.1.0", "dependencies": {"helper-lib": "*"},
                   "boxlang": {"moduleName": "toolapp", "executable": "toolapp"}},
     },
+    # A hostile box.json: one launcher name is a path out of the launcher folder.
+    "evil": {"1.0.0": {"name": "Evil", "slug": "evil", "version": "1.0.0",
+                       "boxlang": {"moduleName": "evil", "executables": {"../../escaped": "echo pwned", "fine": "echo fine"}}}},
+    # 1.1.0 is listed but its archive cannot be downloaded.
+    "flaky": {"1.0.0": {"name": "Flaky", "slug": "flaky", "version": "1.0.0", "boxlang": {"moduleName": "flaky", "executable": "flaky"}},
+              "1.1.0": {"name": "Flaky", "slug": "flaky", "version": "1.1.0", "boxlang": {"moduleName": "flaky", "executable": "flaky"}}},
     "helper-lib": {"2.0.0": {"name": "Helper", "slug": "helper-lib", "version": "2.0.0"}},
 }
+BROKEN_DOWNLOADS = {("flaky", "1.1.0")}
 CONFIG = "class { function main( args ) { println( 'main ' & args.len() ); return 4; } }"
 
 
@@ -63,6 +70,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if parts[:1] == ["files"]:
             name = parts[1][:-4]
             slug, _, version = name.rpartition("-")
+            if (slug, version) in BROKEN_DOWNLOADS:
+                self.send_error(404)
+                return
             if slug in MODULES and version in MODULES[slug]:
                 return self.reply(zip_of(slug, version), "application/zip")
         self.reply({"error": True, "data": {}, "messages": ["not found"]})

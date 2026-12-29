@@ -13,10 +13,14 @@ mx() {
     NO_COLOR=1 MATCHBOX_HOME="$SANDBOX/home" MX_FORGEBOX_API="http://127.0.0.1:9/api/v1" "$MX_BIN" "$@" 2>&1
 }
 
-# For commands that must succeed: a failure is reported with its output instead of ending the spec silently.
+# For commands that must succeed. It runs inside a command substitution, so it cannot count a failure for the spec: it
+# reports on stderr and returns the command's status, which ends the spec under set -e.
 mx_ok() {
     mx_output="$(mx "$@")" && mx_status=0 || mx_status=$?
-    if [ "$mx_status" -ne 0 ]; then fail "mx-module $* exited $mx_status: $mx_output"; fi
+    if [ "$mx_status" -ne 0 ]; then
+        printf 'FAIL [%s]: mx-module %s exited %s: %s\n' "$SPEC_NAME" "$*" "$mx_status" "$mx_output" >&2
+        return "$mx_status"
+    fi
     printf '%s' "$mx_output"
 }
 

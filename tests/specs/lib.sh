@@ -95,6 +95,19 @@ setup_sandbox() {
     : >"$CALLS"
     : >"$DOWNLOADS"
 
+    # The matchbox shim `mvm use` leaves behind. MVM_STUB_OLD_RUNTIME=1 makes it a release without module entry points.
+    cat >"$SANDBOX/write-shim" <<'SHIM'
+#!/bin/sh
+mkdir -p "$MVM_HOME/bin"
+if [ -n "${MVM_STUB_OLD_RUNTIME:-}" ]; then
+    printf '#!/bin/sh\necho "matchbox version %s"\n' "$1" >"$MVM_HOME/bin/matchbox"
+else
+    printf '#!/bin/sh\nif [ "$1" = --help ]; then echo "usage: matchbox module:<name>"; else echo "matchbox version %s"; fi\n' "$1" >"$MVM_HOME/bin/matchbox"
+fi
+chmod +x "$MVM_HOME/bin/matchbox"
+SHIM
+    chmod +x "$SANDBOX/write-shim"
+
     # The mvm release asset: records install/use, fakes the runtime, and hands everything else to the real build.
     MVM_STUB="$SANDBOX/mvm-stub"
     {
@@ -103,9 +116,7 @@ setup_sandbox() {
         printf '    install) printf "%%s\\n" "$*" >>"%s"; echo "mvm stub: install $2"; [ -z "${MVM_STUB_FAIL:-}" ] || { echo "stub failure" >&2; exit 1; } ;;\n' "$CALLS"
         printf '    use)\n'
         printf '        printf "%%s\\n" "$*" >>"%s"\n' "$CALLS"
-        printf '        mkdir -p "$MVM_HOME/bin"\n'
-        printf '        printf "#!/bin/sh\\necho \\"matchbox version %%s\\"\\n" "$2" >"$MVM_HOME/bin/matchbox"\n'
-        printf '        chmod +x "$MVM_HOME/bin/matchbox"\n'
+        printf '        "%s" "$2"\n' "$SANDBOX/write-shim"
         printf '        ;;\n'
         printf '    *) if [ -x "%s" ]; then exec "%s" "$@"; fi ;;\n' "${MVM_BIN:-/nonexistent}" "${MVM_BIN:-/nonexistent}"
         printf 'esac\n'
@@ -118,9 +129,11 @@ setup_sandbox() {
 #!/bin/sh
 output=""
 url=""
+wformat=""
 while [ \$# -gt 0 ]; do
     case "\$1" in
         -o) shift; output=\$1 ;;
+        -w) shift; wformat=\$1 ;;
         http*) url=\$1 ;;
     esac
     shift
@@ -129,7 +142,9 @@ printf '%s\n' "\$url" >>"$DOWNLOADS"
 case "\$url" in
     *.sha-256)
         # The checksum file of an asset: the hash of what the fake curl serves for that asset.
-        [ -z "\${CURL_NO_CHECKSUMS:-}" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+        # With -w the status is printed instead, as curl does without -f: CURL_SIDECAR_STATUS=503 is a failing server.
+        if [ -n "\${CURL_SIDECAR_STATUS:-}" ]; then printf '%s' "\$CURL_SIDECAR_STATUS"; exit 0; fi
+        if [ -n "\${CURL_NO_CHECKSUMS:-}" ]; then printf '404'; exit 0; fi
         asset="\$output.asset"
         "\$0" -fsSL "\${url%.sha-256}" -o "\$asset" || exit \$?
         hash="\$( (sha256sum "\$asset" 2>/dev/null || shasum -a 256 "\$asset") | cut -d' ' -f1)"
@@ -149,6 +164,7 @@ case "\$url" in
         ;;
     *) echo "unexpected download: \$url" >&2; exit 1 ;;
 esac
+[ -z "\$wformat" ] || printf '200'
 EOF
     chmod +x "$FAKE_BIN/curl"
     # The specs do not depend on the libc of the machine they run on: the musl refusal has its own spec.

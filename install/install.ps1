@@ -240,16 +240,25 @@ function Get-LatestRuntimeVersion {
 }
 
 function Confirm-Checksum {
-    # Compare a download with <url>.sha-256, as bvm does. A mismatch removes the file and throws. A missing checksum
-    # file is a note.
+    # Compare a download with <url>.sha-256, as bvm does. A mismatch removes the file and throws. Only a confirmed 404 means no
+    # checksum is published and is a note; a timeout or a server error throws too, so an unavailable checksum never disables
+    # the check.
     param([string]$File, [string]$Url)
     $name = Split-Path $Url -Leaf
     $sidecar = "$File.sha-256"
     try {
-        Invoke-WebRequest -Uri "$Url.sha-256" -OutFile $sidecar -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
+        Invoke-WebRequest -Uri "$Url.sha-256" -OutFile $sidecar -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
     } catch {
-        Write-Note "No SHA-256 checksum is published for $name, skipping the check"
-        return
+        $status = 0
+        if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+        Remove-Item -LiteralPath $sidecar -Force -ErrorAction SilentlyContinue
+        if ($status -eq 404) {
+            Write-Note "No SHA-256 checksum is published for $name, skipping the check"
+            return
+        }
+        Remove-Item -LiteralPath $File -Force -ErrorAction SilentlyContinue
+        $reason = if ($status) { "HTTP $status" } else { $_.Exception.Message }
+        throw "Could not download the SHA-256 checksum for $name ($reason). Nothing was installed, try again."
     }
     try {
         $expected = ((Get-Content -LiteralPath $sidecar -Raw).Trim() -split '\s+')[0].ToLower()
@@ -422,14 +431,18 @@ else { Write-Info "Installed completions for mx-module and install-matchbox" }
 # Keep this installer next to them, so install-matchbox works later.
 $savedInstaller = Join-Path $installDir "install-matchbox.ps1"
 if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
-    Copy-Item -LiteralPath $PSCommandPath -Destination $savedInstaller -Force
+    # Running the saved copy again is the same file: nothing to copy.
+    if ([IO.Path]::GetFullPath($PSCommandPath) -ine [IO.Path]::GetFullPath($savedInstaller)) {
+        Copy-Item -LiteralPath $PSCommandPath -Destination $savedInstaller -Force
+    }
 } else {
     try { Invoke-WebRequest -Uri $scriptUrl -OutFile $savedInstaller -UseBasicParsing } catch { Write-Note "Could not save install-matchbox next to MVM" }
 }
 Set-Content -Path (Join-Path $installDir "install-matchbox.cmd") -Value "@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0install-matchbox.ps1`" %*`r`n"
 
 [Environment]::SetEnvironmentVariable("MVM_HOME", $mvmHome, $scope)
-[Environment]::SetEnvironmentVariable("MATCHBOX_HOME", $matchboxHome, $scope)
+# A system install must not pin every user to the administrator's runtime home: each user keeps the runtime's own default.
+if ($mode -eq "user") { [Environment]::SetEnvironmentVariable("MATCHBOX_HOME", $matchboxHome, $scope) }
 $currentPath = [Environment]::GetEnvironmentVariable("Path", $scope)
 $pathEntries = @($currentPath -split ";" | Where-Object { $_ })
 if ($pathEntries -notcontains $installDir) {
@@ -441,4 +454,21 @@ if (($env:Path -split ";") -notcontains $installDir) { $env:Path = "$installDir;
 
 if ($mode -eq "user") { Invoke-Step "Configured shell integration" { & $binary doctor --fix } }
 if ($withRuntime) { Install-Runtime }
+
+function Test-RuntimeRunsModules {
+    # True when the installed runtime has module entry points (matchbox module:<name>), which mx-module's launchers use.
+    $matchbox = Join-Path $installDir "matchbox.cmd"
+    if (-not (Test-Path -LiteralPath $matchbox)) { return $true }
+    try {
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $help = (& $matchbox --help 2>&1 | ForEach-Object { "$_" } | Out-String)
+        $ErrorActionPreference = $previous
+        return $help.Contains("module:")
+    } catch { return $true }
+}
+if ($withRuntime -and -not (Test-RuntimeRunsModules)) {
+    Write-Note "This MatchBox release cannot run module commands (matchbox module:<name>) yet, so the launchers mx-module installs will not work with it."
+    Write-Note "Install a build that can: install-matchbox snapshot"
+}
 Show-Summary

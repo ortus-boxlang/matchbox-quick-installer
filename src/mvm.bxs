@@ -494,16 +494,15 @@ function findReleaseAssetSize( release, assetName ) {
  * Compute the SHA-256 checksum of a downloaded file.
  *
  * @param path Filesystem path.
- * @param assetName Release asset file name.
  *
  * @return Lowercase checksum.
  */
-function downloadChecksum( path, assetName ) {
+function downloadChecksum( path ) {
     var result = {};
     if ( isWindows() ) {
         var command = "(Get-FileHash -LiteralPath '" & replace( path, "'", "''", "all" ) & "' -Algorithm SHA256).Hash";
         result = systemExecute( "powershell.exe", [ "-NoProfile", "-NonInteractive", "-Command", command ], 30 );
-    } else if ( assetName contains "-macos-" ) {
+    } else if ( getPlatformAssetName() contains "-macos-" ) {
         result = systemExecute( "shasum", [ "-a", "256", "--", path ], 30 );
     } else {
         result = systemExecute( "sha256sum", [ "--", path ], 30 );
@@ -529,20 +528,22 @@ function verifyAssetChecksum( release, path, assetName ) {
         println( "No SHA-256 checksum is published for " & assetName & ", skipping the check." );
         return "";
     }
+    // The release lists the checksum file, so failing to read it is an error, never a reason to skip the check.
     var sidecarPath = path & ".sha-256";
     var expected = "";
+    var reason = "";
     try {
         var response = jsonDeserialize( http({ url: sidecarUrl, path: sidecarPath, timeout: 30 }).get() );
-        if ( response.status == 200 && fileExists( sidecarPath ) ) expected = lCase( left( trim( fileRead( sidecarPath ) ), 64 ) );
+        if ( response.status != 200 ) reason = "HTTP " & response.status;
+        else if ( fileExists( sidecarPath ) ) expected = lCase( left( trim( fileRead( sidecarPath ) ), 64 ) );
     } catch ( any e ) {
-        expected = "";
+        reason = e.message;
     }
     if ( fileExists( sidecarPath ) ) fileDelete( sidecarPath );
-    if ( !len( expected ) ) {
-        println( "Could not fetch the SHA-256 checksum for " & assetName & ", skipping the check." );
-        return "";
+    if ( len( reason ) || !len( expected ) ) {
+        return "Could not download the SHA-256 checksum for " & assetName & ( len( reason ) ? " (" & reason & ")" : "" ) & ". Nothing was installed, try again.";
     }
-    var actual = downloadChecksum( path, assetName );
+    var actual = downloadChecksum( path );
     if ( reFindNoCase( "^[0-9a-f]{64}$", expected ) != 1 || actual != expected ) {
         return "SHA-256 checksum verification failed for " & assetName & ". Expected: " & expected & " Actual: " & actual;
     }
@@ -614,7 +615,7 @@ function installVersion( requestedVersion, force=false ) {
     }
 
     try {
-        if ( downloadChecksum( downloadPath, assetName ) != checksum.lCase() ) {
+        if ( downloadChecksum( downloadPath ) != checksum.lCase() ) {
             throw( message="SHA-256 checksum mismatch for " & assetName );
         }
     } catch ( any e ) {
@@ -975,9 +976,10 @@ function updateCompletionFiles( release ) {
  */
 function updateMvmCommand() {
     var release = getLatestMvmRelease();
-    updateMvmExecutable( release );
     updateMxModule( release );
     updateCompletionFiles( release );
+    // Last: on Windows the replacement of mvm.exe waits for this process to exit, and only for about 30 seconds.
+    updateMvmExecutable( release );
 }
 
 /**

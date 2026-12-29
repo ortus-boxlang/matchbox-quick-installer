@@ -27,9 +27,23 @@ assert_contains '/mvm-linux-' "$(cat "$DOWNLOADS")" "mvm was downloaded"
 assert_contains '/mx-module-linux-' "$(cat "$DOWNLOADS")" "mx-module was downloaded"
 assert_contains '/completion-mx-module.bash' "$(cat "$DOWNLOADS")" "the completions were downloaded"
 
+assert_not_contains 'cannot run module commands' "$OUT" "a runtime with module entry points gets no warning"
+
+# Running the saved install-matchbox again is the same file as the one it installs, and must still finish.
+OUT="$(HOME="$HOME_DIR" MVM_HOME="$MVM_HOME_DIR" MATCHBOX_HOME="" SHELL=/bin/bash PATH="$FAKE_BIN:$PATH" bash "$MVM_HOME_DIR/bin/install-matchbox" --user --yes --force 2>&1)" \
+    && pass "the saved install-matchbox can reinstall" || fail "the saved install-matchbox can reinstall: $OUT"
+assert_contains 'MatchBox is ready' "$OUT" "the reinstall finishes"
+
 INIT_FILE="$MVM_HOME_DIR/scripts/mvm-init.sh"
 assert_file "$INIT_FILE" "the init script was written"
 assert_file "$HOME_DIR/.bashrc" "the shell profile was updated"
 assert_contains '$MVM_HOME/scripts/mvm-init.sh' "$(cat "$HOME_DIR/.bashrc")" "the profile sources the init script"
 assert_missing "$MVM_HOME_DIR/.mvm-stage" "no staging folders are left behind"
+
+# A runtime without module entry points cannot run the launchers mx-module writes: the installer says so and offers the snapshot.
+setup_sandbox
+OUT="$(MVM_STUB_OLD_RUNTIME=1 run_installer --user --yes)"
+assert_contains 'cannot run module commands' "$OUT" "an old runtime is called out"
+assert_contains 'install-matchbox snapshot' "$OUT" "the snapshot is offered"
+assert_contains 'MatchBox is ready' "$OUT" "an old runtime is a note, not a failure"
 finish

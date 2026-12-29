@@ -63,7 +63,7 @@ On a real terminal the installer shows a branded plan and asks where to install 
 | Commands | `~/.mvm/bin`, added to `PATH` by the shell initialization | Wrappers in `/usr/local/bin`; Windows: the Machine `PATH` |
 | Runtime home (modules, settings) | `~/.matchbox` (`MATCHBOX_HOME`) | `~/.matchbox` for each user |
 
-A system install also writes `/etc/profile.d/matchbox.sh`, which puts each user's module launcher folder on their `PATH`.
+A system install also writes `/etc/profile.d/matchbox.sh`, which puts each user's module launcher folder on their `PATH` and loads the shared Bash completions. The installer creates those completion files in `/usr/local/mvm/completions` while it is privileged, so users do not need to run anything themselves.
 
 ### Requirements
 
@@ -103,6 +103,8 @@ mx-module update [module ...]
 mx-module remove bx-markdown --force
 ```
 
+Module names, versions and launcher names must be plain names: a path such as `../bin` is refused, and a launcher name in a downloaded `box.json` that is a path is ignored. `mx-module update` downloads and unpacks the new version first and replaces the installed one only when that worked, and it only offers versions newer than the installed one, so a newer snapshot is never downgraded. `install-matchbox` tells you when the runtime it installed cannot run module commands (`matchbox module:<name>`) yet and offers `install-matchbox snapshot`.
+
 Versions are an exact version, `be` (the newest of any kind), `snapshot`, or none for the latest. A module's `box.json` `dependencies` are installed as nested modules inside the module's own `modules/` folder. When a module's `box.json` declares `boxlang.executable` (or the `boxlang.executables` map), mx-module writes a launcher in `~/.matchbox/bin` (or `./boxlang_modules/.bin` with `--local`) that runs `matchbox module:<moduleName> "$@"`, and `remove` deletes it again. `matchbox module:<name> args` calls the module's `ModuleConfig.main( args )`. `mvm update` refreshes mx-module together with MVM.
 
 ## Use
@@ -139,7 +141,7 @@ Use `mvm install snapshot` and `mvm use snapshot` for the rolling development bu
 
 Downloads must have published `version.json` metadata and a matching SHA-256 checksum before they replace an installation. Historical releases without this metadata cannot be newly installed. Verification uses Linux `sha256sum`, macOS `shasum`, or Windows PowerShell `Get-FileHash`.
 
-The `mvm`, `mx-module` and completion files that `install-matchbox` and `mvm update` download are verified the way `bvm` verifies BoxLang: every release publishes an `<asset>.sha-256` file next to each asset, and a download whose SHA-256 differs is deleted and stops the install. A release that has no `.sha-256` file for an asset prints a note and continues.
+The `mvm`, `mx-module` and completion files that `install-matchbox` and `mvm update` download are verified the way `bvm` verifies BoxLang: every release publishes an `<asset>.sha-256` file next to each asset, and a download whose SHA-256 differs is deleted and stops the install. A release that has no `.sha-256` file for an asset prints a note and continues, but only a confirmed 404 counts as "not published": a timeout or a server error stops the install, so a checksum that is temporarily unavailable never turns the check off.
 
 ## Build and test
 

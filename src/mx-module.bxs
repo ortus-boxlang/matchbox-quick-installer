@@ -181,6 +181,92 @@ function parseSpec( input ) {
 }
 
 /**
+ * True when text is one plain file name: letters, digits, dot, dash and underscore, starting with a letter or digit, and
+ * never "..". Module names and launcher names become path segments, so anything else is refused.
+ *
+ * @param text Name to check.
+ *
+ * @return True when it is safe to use as one path segment.
+ */
+function isSafeName( text ) {
+    return len( text ) > 0 && reFind( "^[A-Za-z0-9][A-Za-z0-9._-]*$", text ) == 1 && !( text contains ".." );
+}
+
+/**
+ * True when text can be a module version: like a name, and it may carry a "+" build suffix.
+ *
+ * @param text Version to check.
+ *
+ * @return True when it is safe to put in a path and a URL.
+ */
+function isSafeVersion( text ) {
+    return len( text ) > 0 && reFind( "^[A-Za-z0-9][A-Za-z0-9._+-]*$", text ) == 1 && !( text contains ".." );
+}
+
+/**
+ * Split a version into its numeric core and its prerelease part.
+ *
+ * @param version Version such as 1.2.3 or 2.0.0-snapshot.
+ *
+ * @return Struct with core (array of numbers) and pre (text after the first dash), or an empty core when it is not a version.
+ */
+function parseVersion( version ) {
+    var text = listFirst( trim( version ), "+" );
+    var dash = find( "-", text );
+    var core = dash ? left( text, dash - 1 ) : text;
+    var pre = dash ? mid( text, dash + 1, len( text ) ) : "";
+    var numbers = [];
+    if ( reFind( "^[0-9]+(\.[0-9]+)*$", core ) != 1 ) return { core: [], pre: pre };
+    for ( var part in listToArray( core, "." ) ) arrayAppend( numbers, val( part ) );
+    return { core: numbers, pre: pre };
+}
+
+/**
+ * Compare two versions the way semantic versioning orders them: by number, with a prerelease before its release.
+ *
+ * @param first First version.
+ * @param second Second version.
+ *
+ * @return 1 when the first is newer, -1 when the second is newer, 0 when they are the same, and 2 when either is not a version.
+ */
+function compareVersions( first, second ) {
+    var a = parseVersion( first );
+    var b = parseVersion( second );
+    if ( !arrayLen( a.core ) || !arrayLen( b.core ) ) return 2;
+    for ( var i = 1; i <= max( arrayLen( a.core ), arrayLen( b.core ) ); i++ ) {
+        var x = i <= arrayLen( a.core ) ? a.core[ i ] : 0;
+        var y = i <= arrayLen( b.core ) ? b.core[ i ] : 0;
+        if ( x != y ) return x > y ? 1 : -1;
+    }
+    if ( a.pre == b.pre ) return 0;
+    if ( !len( a.pre ) ) return 1;
+    if ( !len( b.pre ) ) return -1;
+    // Prerelease parts compare one by one: numbers as numbers, anything else as text, and fewer parts come first.
+    var preA = listToArray( a.pre, "." );
+    var preB = listToArray( b.pre, "." );
+    for ( var j = 1; j <= min( arrayLen( preA ), arrayLen( preB ) ); j++ ) {
+        if ( preA[ j ] == preB[ j ] ) continue;
+        if ( isNumeric( preA[ j ] ) && isNumeric( preB[ j ] ) ) return val( preA[ j ] ) > val( preB[ j ] ) ? 1 : -1;
+        return compare( preA[ j ], preB[ j ] ) > 0 ? 1 : -1;
+    }
+    return arrayLen( preA ) == arrayLen( preB ) ? 0 : ( arrayLen( preA ) > arrayLen( preB ) ? 1 : -1 );
+}
+
+/**
+ * True when the available version is newer than the installed one. A version that cannot be compared counts as newer when it
+ * differs.
+ *
+ * @param available Version ForgeBox offers.
+ * @param installed Installed version.
+ *
+ * @return True when an update is offered.
+ */
+function isNewer( available, installed ) {
+    var order = compareVersions( available, installed );
+    return order == 2 ? available != installed : order > 0;
+}
+
+/**
  * Turn the installed or requested version names into the download URL ForgeBox serves them from.
  *
  * @param name Module slug.
@@ -216,7 +302,7 @@ function resolveVersion( name, requested ) {
         if ( !structKeyExists( entry, "data" ) || !len( entry.data.version ?: "" ) ) fail( "Module '" & name & "' not found in ForgeBox" );
         version = entry.data.version;
         downloadURL = entry.data.downloadURL ?: "";
-        return { version: version, url: resolveDownloadUrl( name, "", downloadURL ) };
+        return { version: version, url: resolveDownloadUrl( name, version, downloadURL ) };
     }
     if ( requested == "be" || requested == "snapshot" ) {
         var versions = forgebox( "/entry/" & name & "/versions" );
@@ -250,9 +336,15 @@ function resolveVersion( name, requested ) {
 function launcherNames( box ) {
     var names = [];
     var settings = box.boxlang ?: {};
-    if ( len( settings.executable ?: "" ) ) arrayAppend( names, settings.executable );
+    var candidates = [];
+    if ( len( settings.executable ?: "" ) ) arrayAppend( candidates, settings.executable );
     if ( isStruct( settings.executables ?: "" ) ) {
-        for ( var key in structKeyArray( settings.executables ) ) arrayAppend( names, key );
+        for ( var key in structKeyArray( settings.executables ) ) arrayAppend( candidates, key );
+    }
+    // A launcher name becomes a file name in the launcher folder, so a path is refused.
+    for ( var candidate in candidates ) {
+        if ( isSafeName( candidate ) ) arrayAppend( names, candidate );
+        else note( "⚠️  Ignoring launcher '" & candidate & "': a launcher name must be a plain file name" );
     }
     return names;
 }
@@ -371,52 +463,87 @@ function updateManifest( home, name, version ) {
 }
 
 /**
- * Install one module, then its box.json dependencies as nested modules.
+ * Install one module from ForgeBox into a modules folder, then its dependencies. The archive is extracted into a staging
+ * folder first and replaces an installed copy only when it is complete, so a failed download never destroys a working module.
  *
- * @param input Module spec, name or name@version.
- * @param modulesDir Folder to install into.
+ * @param input Module slug with an optional version, such as bx-orm@2.5.0.
+ * @param modulesDir Modules folder to install into.
  * @param local True for a project-local install.
- * @param visited Module names already being installed up the dependency chain.
- * @param nested True when the module is a dependency of another module (no manifest entry, no launchers).
+ * @param visited Module names being installed up the chain, to stop cycles.
+ * @param nested True for a dependency installed inside another module.
  *
- * @return True when the module was installed.
+ * @return True when installed.
  */
 function installModule( input, modulesDir, local, visited=[], nested=false ) {
     var spec = parseSpec( input );
     if ( !len( spec.name ) ) fail( "You must specify a module to install. Usage: mx-module install <module>[@<version>] [--local]" );
+    if ( !isSafeName( spec.name ) ) fail( "Invalid module name '" & spec.name & "': use the module's ForgeBox slug" );
+    if ( len( spec.version ) && !isSafeVersion( spec.version ) ) fail( "Invalid version '" & spec.version & "' for module '" & spec.name & "'" );
     var resolved = resolveVersion( spec.name, spec.version );
     var destination = modulesDir & "/" & spec.name;
-    if ( directoryExists( destination ) ) {
+    var replacing = directoryExists( destination );
+    if ( replacing ) {
         note( "⚠️  Module '" & spec.name & "' is already installed at " & destination );
         note( "🔄 Proceeding with installation (will overwrite existing)..." );
-        if ( !nested ) removeLaunchers( launcherHome( local ), launcherNames( readJson( destination & "/box.json" ) ) );
-        directoryDelete( destination, true );
     }
     good( "📦 Installing MatchBox module: " & spec.name & "@" & resolved.version );
     say( "📍 Destination: " & destination );
     if ( !directoryExists( modulesDir ) ) directoryCreate( modulesDir, true );
 
+    var staging = modulesDir & "/.mx-stage-" & createUUID();
     var archive = getTempDirectory() & "/mx-" & spec.name & "-" & createUUID() & ".zip";
+    var failure = "";
     try {
         step( "⬇️  Downloading..." );
         var downloaded = http({ url: resolved.url, path: archive, timeout: 180 }).get();
         var status = isStruct( downloaded ) ? ( downloaded.status ?: 0 ) : ( jsonDeserialize( downloaded ).status ?: 0 );
         if ( status != 200 || !fileExists( archive ) || !fileInfo( archive ).size ) {
-            fail( "Download failed (HTTP " & status & ") from " & resolved.url );
+            failure = "Download failed (HTTP " & status & ") from " & resolved.url;
+        } else {
+            step( "📊 Recording installation with ForgeBox..." );
+            var recorded = httpGet( MX_FORGEBOX_API & "/install/" & spec.name & "/" & resolved.version );
+            if ( recorded.status != 200 ) note( "⚠️  Warning: could not record the installation with ForgeBox, continuing..." );
+            step( "📦 Extracting module..." );
+            directoryCreate( staging, true );
+            extract( "zip", archive, staging );
+            if ( !arrayLen( directoryList( staging ) ) ) failure = "Module extraction failed: the archive is empty";
         }
-        step( "📊 Recording installation with ForgeBox..." );
-        var recorded = httpGet( MX_FORGEBOX_API & "/install/" & spec.name & "/" & resolved.version );
-        if ( recorded.status != 200 ) note( "⚠️  Warning: could not record the installation with ForgeBox, continuing..." );
-        step( "📦 Extracting module..." );
-        directoryCreate( destination, true );
-        extract( "zip", archive, destination );
+    } catch ( any e ) {
+        failure = "Could not install " & spec.name & ": " & e.message;
     } finally {
         if ( fileExists( archive ) ) fileDelete( archive );
     }
-    if ( !arrayLen( directoryList( destination ) ) ) fail( "Module extraction failed: the destination folder is empty" );
+    if ( len( failure ) ) {
+        if ( directoryExists( staging ) ) directoryDelete( staging, true );
+        fail( failure );
+    }
+
+    // Swap the staged copy in. The installed copy moves aside first and comes back if the swap fails.
+    var oldLaunchers = replacing ? launcherNames( readJson( destination & "/box.json" ) ) : [];
+    var previous = "";
+    if ( replacing ) {
+        previous = modulesDir & "/.mx-old-" & createUUID();
+        directoryMove( destination, previous );
+    }
+    var swapped = false;
+    try {
+        directoryMove( staging, destination );
+        swapped = true;
+    } finally {
+        if ( !swapped ) {
+            if ( len( previous ) && !directoryExists( destination ) ) directoryMove( previous, destination );
+            if ( directoryExists( staging ) ) directoryDelete( staging, true );
+        }
+    }
+    if ( len( previous ) ) directoryDelete( previous, true );
+    if ( !nested ) removeLaunchers( launcherHome( local ), oldLaunchers );
 
     var box = readJson( destination & "/box.json" );
     var registered = len( ( box.boxlang ?: {} ).moduleName ?: "" ) ? box.boxlang.moduleName : spec.name;
+    if ( !isSafeName( registered ) ) {
+        note( "⚠️  Ignoring the module name '" & registered & "' in box.json: it must be a plain name" );
+        registered = spec.name;
+    }
     if ( !nested ) {
         for ( var command in launcherNames( box ) ) {
             var executables = ( box.boxlang ?: {} ).executables ?: "";
@@ -483,6 +610,7 @@ function installDependencies( moduleFolder, local, visited ) {
 function removeModule( name, modulesDir, local, force ) {
     name = lCase( trim( name ) );
     if ( !len( name ) ) fail( "You must specify a module to remove" );
+    if ( !isSafeName( name ) ) fail( "Invalid module name '" & name & "': give the module's name, not a path" );
     var folder = modulesDir & "/" & name;
     if ( !directoryExists( folder ) ) {
         note( "📭 Module '" & name & "' is not installed at " & folder );
@@ -558,7 +686,7 @@ function findOutdated( modulesDir, parentFolder="", depth=0 ) {
         var name = listLast( entry, "/\" );
         var installed = moduleVersion( entry );
         var latest = ( forgebox( "/entry/" & name & "/latest" ).data ?: {} ).version ?: "";
-        arrayAppend( rows, { name: name, installed: installed, latest: latest, folder: entry, parent: base, depth: depth, outdated: len( latest ) && latest != installed } );
+        arrayAppend( rows, { name: name, installed: installed, latest: latest, folder: entry, parent: base, depth: depth, outdated: len( latest ) && isNewer( latest, installed ) } );
         // arrayAppend( array, other, true ) is not available in older MatchBox compilers.
         for ( var nested in findOutdated( modulesDir, entry & "/modules", depth + 1 ) ) arrayAppend( rows, nested );
     }
@@ -604,9 +732,15 @@ function updateModules( names, modulesDir, local, scope ) {
     var wanted = [];
     for ( var name in names ) arrayAppend( wanted, lCase( trim( name ) ) );
     var count = 0;
+    var replaced = [];
     for ( var row in outdated ) {
         if ( arrayLen( wanted ) && !arrayFind( wanted, row.name ) ) continue;
+        // Updating a parent reinstalls its dependencies, so a row inside a replaced folder is stale.
+        var stale = false;
+        for ( var folder in replaced ) if ( left( row.folder, len( folder ) + 1 ) == folder & "/" ) stale = true;
+        if ( stale ) continue;
         installModule( row.name & "@" & row.latest, row.parent, local, [], row.depth > 0 );
+        arrayAppend( replaced, row.folder );
         count++;
     }
     for ( var name in wanted ) {
