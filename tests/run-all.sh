@@ -38,6 +38,11 @@ run_distribution() {
             run_suite Fedora fedora:40 \
                 'dnf install -y bash curl ca-certificates >/dev/null'
             ;;
+        alpine)
+            # musl: the glibc binaries cannot run here, so this proves the installer refuses the system cleanly.
+            run_suite Alpine alpine:3.20 \
+                'apk add --no-cache bash curl ca-certificates >/dev/null'
+            ;;
         arch)
             run_suite Arch archlinux:latest \
                 'pacman -Syu --noconfirm --needed bash curl ca-certificates >/dev/null'
@@ -52,7 +57,7 @@ run_distribution() {
 if [ -n "$requested_distribution" ]; then
     run_distribution "$requested_distribution"
 else
-    for distribution in debian ubuntu fedora arch; do
+    for distribution in debian ubuntu fedora arch alpine; do
         run_distribution "$distribution"
     done
 fi

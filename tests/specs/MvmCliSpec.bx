@@ -161,12 +161,15 @@ class extends="testbox.system.BaseSpec" {
                 );
                 fileWrite( curlScript,
                     "##!/bin/sh" & newline &
-                    "echo $2 > $MVM_CURL_LOG" & newline &
+                    "echo $@ >> $MVM_CURL_LOG" & newline &
                     "while [ $## -gt 0 ]; do" & newline &
                     "  if [ $1 = -o ]; then shift; output=$1; fi" & newline &
+                    "  if [ $1 = -w ]; then shift; wformat=$1; fi" & newline &
+                    "  case $1 in http*) url=$1 ;; esac" & newline &
                     "  shift" & newline &
                     "done" & newline &
-                    "cp $MVM_BIN $output" & newline
+                    "case $url in *.sha-256) (sha256sum $MVM_BIN 2>/dev/null || shasum -a 256 $MVM_BIN) | cut -d' ' -f1 > $output ;; *) cp $MVM_BIN $output ;; esac" & newline &
+                    "[ -z $wformat ] || printf 200" & newline
                 );
                 fileWrite( unameScript,
                     "##!/bin/sh" & newline &
@@ -176,7 +179,7 @@ class extends="testbox.system.BaseSpec" {
                 var chmodUname = systemExecute( name="chmod", arguments=[ "+x", unameScript ], timeout=10 );
                 var installOptions = {
                     name: "bash",
-                    arguments: [ "install/install.sh" ],
+                    arguments: [ "install/install.sh", "--user", "--without-runtime" ],
                     timeout: 30,
                     environment: {
                         HOME: userHome,
@@ -199,7 +202,7 @@ class extends="testbox.system.BaseSpec" {
                 directoryCreate( macUserHome );
                 var macInstallOptions = {
                     name: "bash",
-                    arguments: [ "install/install.sh" ],
+                    arguments: [ "install/install.sh", "--user", "--without-runtime" ],
                     timeout: 30,
                     environment: {
                         HOME: macUserHome,
@@ -531,7 +534,11 @@ class extends="testbox.system.BaseSpec" {
                 var execution = runMvm( [ "exec", "--version" ] );
                 var windowsPlatform = getsystemsetting( "OS", "" ).lCase().contains( "windows" );
                 var matchbox = windowsPlatform
-                    ? systemExecute( name="cmd", arguments=[ "/c", "matchbox --version" ], timeout=30 )
+                    ? systemExecute(
+                        name="cmd",
+                        arguments=[ "/c", replace( variables.mvmHome & "/bin/matchbox.cmd", "/", "\", "all" ) & " --version" ],
+                        timeout=30
+                    )
                     : systemExecute(
                         name="/bin/sh",
                         arguments=[ "-c", 'PATH="' & variables.mvmHome & '/bin:$PATH" matchbox --version' ],

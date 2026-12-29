@@ -15,6 +15,7 @@ $saved = @{
     ProcessMvmHome = $env:MVM_HOME
     ProcessMatchboxHome = $env:MATCHBOX_HOME
     ProcessMvmBin = $env:MVM_BIN
+    ProcessMxBin = $env:MX_MODULE_BIN
     ProcessPath = $env:Path
 }
 $profilePath = $PROFILE
@@ -32,15 +33,23 @@ try {
     } else {
         Remove-Item Env:MVM_BIN -ErrorAction SilentlyContinue
     }
+    $localMx = Join-Path $repo 'build/mx-module.exe'
+    if (Test-Path -LiteralPath $localMx) {
+        $env:MX_MODULE_BIN = $localMx
+    } else {
+        Remove-Item Env:MX_MODULE_BIN -ErrorAction SilentlyContinue
+    }
 
     Invoke-Test 'install.ps1 persists both home variables and initializes MATCHBOX_HOME' {
-        $installerOutput = (& $hostExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'install/install.ps1') 2>&1 | Out-String)
+        $installerOutput = (& $hostExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'install/install.ps1') --user --without-runtime 2>&1 | Out-String)
         Assert-Equal 0 $LASTEXITCODE 'install.ps1 exit code'
         Assert-Contains 'The Rust runtime for BoxLang' $installerOutput 'installer shows tagline'
         Assert-Contains 'https://matchbox.boxlang.io/' $installerOutput 'installer shows product URL'
         Assert-Contains 'Installation plan' $installerOutput 'installer shows plan'
         Assert-Contains 'MATCHBOX VERSION MANAGER' $installerOutput 'installer shows product name'
         Assert-Contains '. $PROFILE' $installerOutput 'installer tells user what to source'
+        if (-not (Test-Path -LiteralPath (Join-Path $mvmHome 'bin/mx-module.exe'))) { throw 'mx-module.exe was not installed' }
+        if (-not (Test-Path -LiteralPath (Join-Path $mvmHome 'bin/install-matchbox.cmd'))) { throw 'install-matchbox.cmd was not installed' }
 
         $installDir = Join-Path $mvmHome 'bin'
         Assert-Equal $mvmHome ([Environment]::GetEnvironmentVariable('MVM_HOME', [EnvironmentVariableTarget]::User)) 'User MVM_HOME'
@@ -56,7 +65,8 @@ try {
 
     Invoke-Test 'install.ps1 --help prints usage' {
         $helpOutput = (& $hostExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'install/install.ps1') --help 2>&1 | Out-String)
-        Assert-Contains 'Usage: install.ps1 [--yes]' $helpOutput 'help flag output'
+        Assert-Contains 'install-matchbox [version] [options]' $helpOutput 'help flag output'
+        Assert-Contains '--system' $helpOutput 'help lists --system'
     }
 
     Invoke-Test 'generated PowerShell init preserves an explicit MATCHBOX_HOME' {
@@ -88,6 +98,7 @@ finally {
 
     if ($null -eq $saved.ProcessMvmHome) { Remove-Item Env:MVM_HOME -ErrorAction SilentlyContinue } else { $env:MVM_HOME = $saved.ProcessMvmHome }
     if ($null -eq $saved.ProcessMatchboxHome) { Remove-Item Env:MATCHBOX_HOME -ErrorAction SilentlyContinue } else { $env:MATCHBOX_HOME = $saved.ProcessMatchboxHome }
+    if ($null -eq $saved.ProcessMxBin) { Remove-Item Env:MX_MODULE_BIN -ErrorAction SilentlyContinue } else { $env:MX_MODULE_BIN = $saved.ProcessMxBin }
     if ($null -eq $saved.ProcessMvmBin) { Remove-Item Env:MVM_BIN -ErrorAction SilentlyContinue } else { $env:MVM_BIN = $saved.ProcessMvmBin }
     $env:Path = $saved.ProcessPath
 

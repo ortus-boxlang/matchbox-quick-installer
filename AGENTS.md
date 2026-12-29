@@ -6,8 +6,9 @@ This repository builds **MVM**, the MatchBox Version Manager, and the cross-plat
 
 The installers bootstrap MVM from GitHub release artifacts:
 
-- `install/install.sh` — Linux/macOS curl-to-bash installer (Bash, Zsh, Fish, PowerShell shell init).
-- `install/install.ps1` — Windows PowerShell installer.
+- `install/install.sh` — Linux/macOS curl-to-bash installer, also installed as `install-matchbox`: user or `--system` installs, a version argument, requirements check, `--uninstall` and `--check-update` (Bash, Zsh, Fish, PowerShell shell init).
+- `install/install.ps1` — Windows PowerShell installer with the same options as `install.sh`.
+- `src/mx-module.bxs` — the native module manager (ForgeBox install/remove/list/outdated/update, launchers from `box.json`). Built by `PROGRAM=mx-module ./build.sh`.
 - `src/mvm.bxs` — all MVM CLI behavior: install/use/list/remove, remote listing, snapshot refresh, `.mvmrc` pinning, self-update, doctor, TUI, shell init/completions, checksum verification, update checks.
 - `build.sh` — injects build metadata and compiles `src/mvm.bxs` to `build/mvm` (or `build/mvm.exe`).
 - `tests/` — shell, PowerShell, TestBox, Python release-install, and Docker distro smoke suites.
@@ -35,6 +36,7 @@ boxlang format --check --source ./src   # Verify formatting
 - Branch determines the published version: `main` strips `-snapshot`, `development` ensures it. Override with `MVM_VERSION`, `MVM_COMMIT`, `MVM_BUILT_ON`, or `MVM_OUTPUT` when testing.
 - Keep installers and MVM in sync: a change to paths, environment variables (`MVM_HOME`, `MATCHBOX_HOME`, `MVM_VERSION`, `GITHUB_TOKEN`/`GH_TOKEN`), shell init, or CLI flags usually needs matching changes in the install scripts, tests, and README.
 - Downloads must have published `version.json` metadata plus a matching SHA-256 checksum. Never bypass verification or let a failed check replace an installed version.
+- The `mvm`, `mx-module` and completion assets are checked against the `<asset>.sha-256` files the release workflow publishes, as `bvm` does. A mismatch always fails and deletes the download. A missing `.sha-256` file is a note, by decision, so the runtime check above stays the strict one.
 - Preserve cross-platform behavior: Unix uses `sha256sum` (Linux) and `shasum` (macOS); Windows uses `Get-FileHash`. Quote paths, tolerate spaces, and test both path styles.
 - Prefer small, direct changes with no compatibility shims for old behavior. Update the tests alongside behavior changes.
 
